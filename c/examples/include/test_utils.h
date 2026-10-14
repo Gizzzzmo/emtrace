@@ -2,7 +2,13 @@
 #define TEST_UTILS_H
 
 #if defined(__GNUC__) || defined(__clang__)
+
+#ifdef __APPLE__
+#define TEST_EXPECTED_SECTION __attribute__((section(".emt_exp,.emt_exp"), used))
+#else
 #define TEST_EXPECTED_SECTION __attribute__((section(".emt_exp"), used))
+#endif // __APPLE__
+
 #elif defined(_MSC_VER)
 // MSVC refuses __declspec(allocate) for a section that hasn't been declared beforehand.
 #pragma section(".emt_exp", read)

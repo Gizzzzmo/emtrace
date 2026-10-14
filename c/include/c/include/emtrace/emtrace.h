@@ -275,7 +275,13 @@ EMT_DEFAULT_ALIGN_ATTRIBUTE extern const emt_magic_t g_emt_default_magic;
 #ifndef EMT_DEFAULT_SEC_ATTR
 
 #if defined(__GNUC__) || defined(__clang__)
+
+#ifdef __APPLE__
+#define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtrace,.emtrace"))) const
+#else
 #define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtrace"))) const
+#endif // __APPLE__
+
 #elif defined(_MSC_VER)
 #pragma section(".emtrace", read)
 #define EMT_DEFAULT_SEC_ATTR __declspec(allocate(".emtrace")) const
@@ -291,7 +297,9 @@ EMT_DEFAULT_ALIGN_ATTRIBUTE extern const emt_magic_t g_emt_default_magic;
 #ifndef EMT_DEFAULT_META_SEC_ATTR
 
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__ELF__) && defined(__has_attribute)
+#if defined(__APPLE__)
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta,.emtmeta"))) const
+#elif defined(__ELF__) && defined(__has_attribute)
 #if __has_attribute(retain)
 #define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, retain, section(".emtmeta"))) const
 #else
@@ -369,7 +377,9 @@ extern "C" {
 
 #ifndef EMT_NO_LIBC
 
-#if (_POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE || _BSD_SOURCE || _SVID_SOURCE)
+// Darwin's libc has no fwrite_unlocked, even when a POSIX feature-test macro is set.
+#if !defined(__APPLE__) &&                                                                         \
+    (_POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE || _BSD_SOURCE || _SVID_SOURCE)
 #define EMT_FWRITE fwrite_unlocked
 #else
 #define EMT_FWRITE fwrite
@@ -919,8 +929,10 @@ static inline void emt_serialize_varint(
 #ifndef EMT_NO_LIBC
 
 // for thread safety we want to lock stdout while writing a trace to it so that data from multiple
-// traces cannot interleave
-#if _POSIX_C_SOURCE >= 199309L || _POSIX_C_SOURCE || _BSD_SOURCE || _SVID_SOURCE
+// traces cannot interleave. Darwin declares flockfile/funlockfile unconditionally, without any
+// feature-test macro being set.
+#if defined(__APPLE__) || _POSIX_C_SOURCE >= 199309L || _POSIX_C_SOURCE || _BSD_SOURCE ||          \
+    _SVID_SOURCE
 
 #define EMT_FLOCK_FILE(x, y, file)                                                                 \
     do {                                                                                           \

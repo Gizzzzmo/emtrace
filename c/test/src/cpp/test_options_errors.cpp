@@ -62,7 +62,11 @@ CXX_TEST(opt_align_increases_the_alignment) {
     CXX_CHECK(is_aligned(sink.last_record, 4096));
 
     MTRACE("no args", emt::opt_align<8192>, emt::opt_sink(sink));
+#ifndef __APPLE__
+    // Mach-O images are slid by ASLR in 4 KiB steps, so a record that is 8 KiB-aligned in the
+    // binary is only 8 KiB-aligned at runtime half the time.
     CXX_CHECK(is_aligned(sink.last_record, 8192));
+#endif
 }
 
 CXX_TEST(alignment_does_not_change_the_data_written) {

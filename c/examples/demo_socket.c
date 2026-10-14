@@ -33,14 +33,13 @@ static void begin(const void* info, size_t total_size, int connfd) {
 
 #define TRACE(connfd, str)                                                                         \
     EMT_TRACE(                                                                                     \
-        __attribute__((used)) __attribute__((section(".emtrace"))) const, EMT_NO_FORMAT, out,      \
-        SERIALIZE_POINTER, begin, DUMMY, connfd, "", str                                           \
+        EMT_DEFAULT_SEC_ATTR, EMT_NO_FORMAT, out, SERIALIZE_POINTER, begin, DUMMY, connfd, "", str \
     )
 
 #define TRACEF(connfd, fmt, ...)                                                                   \
     EMT_TRACE_F_FORWARD(                                                                           \
-        __attribute__((used)) __attribute__((section(".emtrace"))) const, EMT_PY_FORMAT, out,      \
-        SERIALIZE_POINTER, begin, DUMMY, connfd, "", fmt, EMT_ARG_##__VA_ARGS__, EMT_END           \
+        EMT_DEFAULT_SEC_ATTR, EMT_PY_FORMAT, out, SERIALIZE_POINTER, begin, DUMMY, connfd, "",     \
+        fmt, EMT_ARG_##__VA_ARGS__, EMT_END                                                        \
     )
 
 int main(void) {

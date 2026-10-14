@@ -8,7 +8,11 @@
 //
 // The parser resolves record pointers as offsets within a single section, so the MGIC record and
 // all trace records need to be placed in the same section.
+#ifdef __APPLE__
+#define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtsec,.emtsec"))) const
+#else
 #define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtsec"))) const
+#endif
 
 #include "test_utils.h"
 #include <emtrace/emtrace.hpp>

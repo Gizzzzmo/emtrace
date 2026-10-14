@@ -6,7 +6,9 @@ extern "C" {
 
 #ifndef EMT_NO_LIBC
 
-#if (_POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE || _BSD_SOURCE || _SVID_SOURCE)
+// Darwin's libc has no fwrite_unlocked, even when a POSIX feature-test macro is set.
+#if !defined(__APPLE__) &&                                                                         \
+    (_POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE || _BSD_SOURCE || _SVID_SOURCE)
 #define EMT_FWRITE fwrite_unlocked
 #else
 #define EMT_FWRITE fwrite
@@ -556,8 +558,10 @@ static inline void emt_serialize_varint(
 #ifndef EMT_NO_LIBC
 
 // for thread safety we want to lock stdout while writing a trace to it so that data from multiple
-// traces cannot interleave
-#if _POSIX_C_SOURCE >= 199309L || _POSIX_C_SOURCE || _BSD_SOURCE || _SVID_SOURCE
+// traces cannot interleave. Darwin declares flockfile/funlockfile unconditionally, without any
+// feature-test macro being set.
+#if defined(__APPLE__) || _POSIX_C_SOURCE >= 199309L || _POSIX_C_SOURCE || _BSD_SOURCE ||          \
+    _SVID_SOURCE
 
 #define EMT_FLOCK_FILE(x, y, file)                                                                 \
     do {                                                                                           \

@@ -275,7 +275,13 @@ EMT_DEFAULT_ALIGN_ATTRIBUTE extern const emt_magic_t g_emt_default_magic;
 #ifndef EMT_DEFAULT_SEC_ATTR
 
 #if defined(__GNUC__) || defined(__clang__)
+
+#ifdef __APPLE__
+#define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtrace,.emtrace"))) const
+#else
 #define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtrace"))) const
+#endif // __APPLE__
+
 #elif defined(_MSC_VER)
 #pragma section(".emtrace", read)
 #define EMT_DEFAULT_SEC_ATTR __declspec(allocate(".emtrace")) const
@@ -291,7 +297,9 @@ EMT_DEFAULT_ALIGN_ATTRIBUTE extern const emt_magic_t g_emt_default_magic;
 #ifndef EMT_DEFAULT_META_SEC_ATTR
 
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__ELF__) && defined(__has_attribute)
+#if defined(__APPLE__)
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta,.emtmeta"))) const
+#elif defined(__ELF__) && defined(__has_attribute)
 #if __has_attribute(retain)
 #define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, retain, section(".emtmeta"))) const
 #else
