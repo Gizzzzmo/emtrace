@@ -189,6 +189,11 @@ switch PROFILE TYPE='':
 list:
     @{{SWITCH_PROFILE}}
 
+# Regenerate the CMake profile fragments written by the pixi activation scripts
+# (compiler paths and the `pixi_clang` profile).
+init-pixi *ARGS:
+    python scripts/pixi_profile.py {{ARGS}}
+
 [windows]
 init-msvc:
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-msvc-presets.ps1 \

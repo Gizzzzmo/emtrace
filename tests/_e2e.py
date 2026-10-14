@@ -27,12 +27,6 @@ Impl = Literal["c", "cpp", "rust"]
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 
-_DEFAULT_C_BUILD_DIRS = [
-    TESTS_DIR / "../c/build/HEAD/nix_clang/rel",
-    TESTS_DIR / "../c/build/HEAD/nix_clang/dbg",
-    TESTS_DIR / "../c/build/HEAD/nix_clang/opt-dbg",
-]
-
 
 @dataclass(frozen=True)
 class Case:
@@ -94,6 +88,75 @@ def _load_build_dirs_json() -> list[Path] | None:
     return [TESTS_DIR / value for value in loaded]
 
 
+#: Build configurations whose executables the end-to-end tests look for.
+_PRESET_CONFIGS = ("rel", "dbg", "opt-dbg")
+
+
+def _preset_binary_dir(profile: dict[str, Any]) -> str | None:
+    """The ``binaryDir`` of the profile's ``cc`` preset, following ``inherits``."""
+    presets = profile.get("configurePresets")
+    if not isinstance(presets, list):
+        return None
+    by_name = {
+        preset.get("name"): preset
+        for preset in presets
+        if isinstance(preset, dict) and isinstance(preset.get("name"), str)
+    }
+
+    pending = ["cc"]
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        preset = by_name.get(name)
+        if preset is None:
+            continue
+        binary_dir = preset.get("binaryDir")
+        if isinstance(binary_dir, str):
+            return binary_dir
+        inherits = preset.get("inherits", [])
+        if isinstance(inherits, str):
+            inherits = [inherits]
+        pending.extend(item for item in inherits if isinstance(item, str))
+    return None
+
+
+@functools.cache
+def _profile_build_dirs() -> list[Path] | None:
+    """Build dirs of the selected CMake profile, or None when undeterminable.
+
+    The profile in ``c/profiles/cc.json`` is what CMake actually configured
+    from, so its ``binaryDir`` names the build trees of the active toolchain
+    (pixi, nix, a plain clang, or MSVC) without guessing from the environment.
+    """
+    profile_path = REPO_ROOT / "c/profiles/cc.json"
+    try:
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(profile, dict):
+        return None
+
+    binary_dir = _preset_binary_dir(profile)
+    if binary_dir is None:
+        return None
+    # Preset macros: only ${sourceDir} and ${presetName} are understood.  A
+    # leftover macro or an unsubstituted @...@ (the profile was never
+    # materialized by `just switch`) makes the location undeterminable.
+    template = binary_dir.replace("${sourceDir}", str(REPO_ROOT / "c"))
+
+    dirs = []
+    for config in _PRESET_CONFIGS:
+        expanded = template.replace("${presetName}", config)
+        if "$" in expanded or "@" in expanded:
+            return None
+        path = Path(expanded)
+        dirs.append(path if path.is_absolute() else REPO_ROOT / "c" / path)
+    return list(dict.fromkeys(dirs))
+
+
 def c_build_dirs(config: pytest.Config) -> list[Path]:
     """The configured C/C++ build directories (explicit list, no discovery)."""
     explicit = _option_dirs(config, "c_build_dir")
@@ -108,7 +171,16 @@ def c_build_dirs(config: pytest.Config) -> list[Path]:
     if json_dirs is not None:
         return json_dirs
 
-    return list(_DEFAULT_C_BUILD_DIRS)
+    profile_dirs = _profile_build_dirs()
+    if profile_dirs:
+        return profile_dirs
+
+    raise pytest.UsageError(
+        "no C/C++ build directories: c/profiles/cc.json does not name a "
+        "usable 'binaryDir' (select a profile with `just switch <profile> "
+        "cc`). Pass --c-build-dir DIR, set EMTRACE_C_BUILD_DIRS, or create "
+        "tests/build_dirs.json."
+    )
 
 
 def rust_build_dirs(config: pytest.Config) -> list[Path]:
@@ -222,6 +294,11 @@ def is_elf(executable: Path) -> bool:
     PE and Mach-O backends refuse it.
     """
     return bool(lief.is_elf(str(executable)))
+
+
+def is_macho(executable: Path) -> bool:
+    """Whether *executable* is a Mach-O image."""
+    return bool(lief.is_macho(str(executable)))
 
 
 _OBJCOPY_NAMES = ("objcopy", "llvm-objcopy")

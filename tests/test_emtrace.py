@@ -34,6 +34,7 @@ from _e2e import (
     edit_build_dir,
     invoke_cli,
     is_elf,
+    is_macho,
     objcopy_path,
     parameterize,
     parse_executable,
@@ -484,8 +485,12 @@ def test_strip_matches_objcopy(objcopy_case: Case) -> None:
     between the remaining sections, which the Windows loader rejects; LIEF's
     `emtrace strip` absorbs that gap into the preceding section instead.  The
     "still runs" parity assertion therefore only applies to ELF images.
+    Mach-O images are skipped: neither GNU nor LLVM ``objcopy`` can remove a
+    section from them, so there is nothing to compare against.
     """
     executable = require(objcopy_case)
+    if is_macho(executable):
+        pytest.skip("objcopy cannot remove sections from Mach-O images")
     objcopy = _OBJCOPY
     assert objcopy is not None  # guaranteed by the skipif marker above
 

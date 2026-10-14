@@ -1,7 +1,7 @@
 [workspace]
 channels = ["conda-forge"]
 name = "emtrace"
-platforms = ["win-64"]
+platforms = ["win-64", "osx-64"]
 version = "0.1.0"
 
 [tasks]
@@ -14,8 +14,21 @@ clang-tools = ">=20.1.8,<21"
 hypothesis = ">=6.100,<7"
 pytest = ">=9.0.2,<10"
 pytest-xdist = ">=3.8.0,<4"
-clang = ">=22.1.8,<23"
+clang = ">=20.1.8,<21"
 llvm-tools = ">=17.0.3,<18"
+compiler-rt = ">=20.1.8,<21"
+ruff = ">=0.17.7,<0.18"
+mdformat = ">=1.0.0,<2"
+basedpyright = ">=1.40.2,<2"
+
+[target.osx-64.activation]
+scripts = ["scripts/activate-pixi.sh"]
+
+[target.osx-64.dependencies]
+# Provides `bin/clang++` (the plain `clang` package only ships the versioned driver) and, through
+# `libcxx-devel`, the matching libc++ headers in `include/c++/v1`. Apple's SDK libc++ disables
+# `std::ranges`, which the dedicated C++ header needs.
+clangxx = ">=20.1.8,<21"
 
 [pypi-dependencies]
 lief = ">=1.0.0, <2"

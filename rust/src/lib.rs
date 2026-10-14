@@ -1547,10 +1547,46 @@ macro_rules! __magic_emit {
     };
 }
 
-/// The MGIC record dispatcher of [`magic!`](crate::magic): resolves the `.section`
-/// state to the literal for the record's `link_section` attribute. Attributes accept
-/// only literals, so the default (`.emtrace`) must be filled in *here* rather than at
-/// the attribute site.
+/// The `link_section` specifier for a section name: the bare name on ELF, PE and
+/// the like, and a `segment,section` pair on Mach-O, which rejects a bare name.
+/// There the section name doubles as the segment name (`.emtrace,.emtrace`),
+/// exactly like the C header's `EMT_DEFAULT_SEC_ATTR`, so the parser still finds
+/// the records under the configured section name. No arguments selects the
+/// default section, `.emtrace`.
+///
+/// Note that Mach-O limits both the segment and the section name to 16 bytes.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __link_section {
+    () => {
+        $crate::__link_section_named!(".emtrace")
+    };
+    ($sec:literal) => {
+        $crate::__link_section_named!($sec)
+    };
+}
+
+#[cfg(target_vendor = "apple")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __link_section_named {
+    ($sec:literal) => {
+        concat!($sec, ",", $sec)
+    };
+}
+
+#[cfg(not(target_vendor = "apple"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __link_section_named {
+    ($sec:literal) => {
+        $sec
+    };
+}
+
+/// The MGIC record dispatcher of [`magic!`](crate::magic): fills in the default
+/// section (`.emtrace`) when the `.section` state is empty; [`__link_section!`]
+/// then turns the literal into a target-appropriate `link_section` specifier.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __magic_record {
@@ -1576,7 +1612,7 @@ macro_rules! __magic_record_sec {
     ($sec:literal, $enc:expr, $ptr_width:expr, $alignment_power:expr) => {
         #[used]
         #[unsafe(no_mangle)]
-        #[unsafe(link_section = $sec)]
+        #[unsafe(link_section = $crate::__link_section!($sec))]
         pub static g_emt_default_magic: $crate::FormatInfo<{ $crate::record::MAGIC_SIZE }> = {
             let mut bytes = [0u8; $crate::record::MAGIC_SIZE];
             $crate::record::write_frame(
@@ -1842,6 +1878,10 @@ macro_rules! __magic_host {
 ///   so a record static in a different section than the MGIC record breaks decoding.
 ///   `emtrace --section-name` selects which section to read; when the named section
 ///   is absent, the parser falls back to scanning the whole file for the MGIC record.
+///   On Apple targets the object format is Mach-O, which requires a
+///   `segment,section` specifier: the name is used for both (`.emtrace,.emtrace`),
+///   matching the C header's `__APPLE__` attribute. Mach-O limits each name to 16
+///   bytes.
 #[macro_export]
 macro_rules! magic {
     ($($opts:tt)*) => {
@@ -1949,8 +1989,9 @@ macro_rules! sink {
 ///   By default, if neither `.sink` nor `.sink_guard` is provided, the trace output is performed
 ///   through the sink globally registered by the [`magic!`] macro
 ///
-/// - **`.section = "<section_name>"`**: Specifies the ELF section where the format string and
-///   metadata are stored. Defaults to `.emtrace`.
+/// - **`.section = "<section_name>"`**: Specifies the object-file section where the format
+///   string and metadata are stored. Defaults to `.emtrace`. On Apple targets the name
+///   also serves as the Mach-O segment name (see [`magic!`]).
 ///
 /// - **`.ptr_serializer = <expr>`**: Replaces the pipeline's pointer serializer.
 ///   This must be an object of a type implementing the [`PtrSerializer`] trait. The first thing
@@ -2034,44 +2075,40 @@ macro_rules! trace_impl {
                     total as usize
                 };
 
-                #[unsafe(link_section = ".emtrace")]
-                $(
-                    static _DUMMY: i32 = 0;
-                    #[unsafe(link_section = $section)]
-                )?
-                    #[used]
-                    static FMT_INFO: $crate::FormatInfo<INFO_SIZE> = {
-                        let mut bytes = [0u8; INFO_SIZE];
-                        $crate::record::write_frame(
-                            &mut bytes,
-                            b"TRCE",
-                            $crate::TRACE_LAYOUT_VERSION.0,
-                            $crate::TRACE_LAYOUT_VERSION.1,
-                            INFO_SIZE as usize,
-                        );
-                        let mut lp = $crate::record::PAYLOAD_OFF;
-                        let mut dp = lp + OFFSET_TABLE_SZ * $crate::record::SZ;
-                        let fmt_pos = $crate::record::write_str(&mut bytes, &mut dp, FMT);
-                        $crate::record::write_sz(&mut bytes, &mut lp, $crate::TRACE_RUNTIME_FORMAT_VERSION.0 as usize);
-                        $crate::record::write_sz(&mut bytes, &mut lp, $crate::TRACE_RUNTIME_FORMAT_VERSION.1 as usize);
-                        $crate::record::write_sz(&mut bytes, &mut lp, NUM_ARGS as usize);
-                        $crate::record::write_sz(&mut bytes, &mut lp, fmt_pos as usize);
+                #[unsafe(link_section = $crate::__link_section!($($section)?))]
+                #[used]
+                static FMT_INFO: $crate::FormatInfo<INFO_SIZE> = {
+                    let mut bytes = [0u8; INFO_SIZE];
+                    $crate::record::write_frame(
+                        &mut bytes,
+                        b"TRCE",
+                        $crate::TRACE_LAYOUT_VERSION.0,
+                        $crate::TRACE_LAYOUT_VERSION.1,
+                        INFO_SIZE as usize,
+                    );
+                    let mut lp = $crate::record::PAYLOAD_OFF;
+                    let mut dp = lp + OFFSET_TABLE_SZ * $crate::record::SZ;
+                    let fmt_pos = $crate::record::write_str(&mut bytes, &mut dp, FMT);
+                    $crate::record::write_sz(&mut bytes, &mut lp, $crate::TRACE_RUNTIME_FORMAT_VERSION.0 as usize);
+                    $crate::record::write_sz(&mut bytes, &mut lp, $crate::TRACE_RUNTIME_FORMAT_VERSION.1 as usize);
+                    $crate::record::write_sz(&mut bytes, &mut lp, NUM_ARGS as usize);
+                    $crate::record::write_sz(&mut bytes, &mut lp, fmt_pos as usize);
+                    $(
                         $(
-                            $(
-                                $crate::record::write_top_type::<$types>(&mut bytes, &mut lp, &mut dp);
-                            )+
-                        )?
-                        let file_pos = $crate::record::write_str(&mut bytes, &mut dp, file!());
-                        let formatter: usize =
-                            if HAS_ARGS { $crate::EMT_PY_FORMAT } else { $crate::EMT_NO_FORMAT };
-                        $(
-                            let formatter = $formatter;
-                        )?
-                        $crate::record::write_sz(&mut bytes, &mut lp, formatter);
-                        $crate::record::write_sz(&mut bytes, &mut lp, file_pos as usize);
-                        $crate::record::write_sz(&mut bytes, &mut lp, line!() as usize);
-                        $crate::FormatInfo { bytes }
-                    };
+                            $crate::record::write_top_type::<$types>(&mut bytes, &mut lp, &mut dp);
+                        )+
+                    )?
+                    let file_pos = $crate::record::write_str(&mut bytes, &mut dp, file!());
+                    let formatter: usize =
+                        if HAS_ARGS { $crate::EMT_PY_FORMAT } else { $crate::EMT_NO_FORMAT };
+                    $(
+                        let formatter = $formatter;
+                    )?
+                    $crate::record::write_sz(&mut bytes, &mut lp, formatter);
+                    $crate::record::write_sz(&mut bytes, &mut lp, file_pos as usize);
+                    $crate::record::write_sz(&mut bytes, &mut lp, line!() as usize);
+                    $crate::FormatInfo { bytes }
+                };
 
                 use $crate::Sink;
                 #[allow(unused_mut)]
@@ -2184,7 +2221,7 @@ macro_rules! expect {
     ($expected:literal, .section=$section:literal) => {
         {
             const LEN: usize = $expected.len();
-            #[unsafe(link_section = $section)]
+            #[unsafe(link_section = $crate::__link_section!($section))]
             #[unsafe(no_mangle)]
             static EXPECTED_OUTPUT: [u8; LEN] = {
                 let mut bytes: [u8; LEN] = [0; LEN];

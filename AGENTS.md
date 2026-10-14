@@ -16,10 +16,12 @@
 - **End-to-end tests**: `just eetest`
   - select tests for one language implementation: `just eetest -m c`,
     `just eetest -m cpp`, `just eetest -m rust` (or `just eetest -k 'c:'`)
-  - point the tests at a different C build dir:
-    `just eetest --c-build-dir=c/build/<branch>/nix_clang/rel`, or set
-    `EMTRACE_C_BUILD_DIRS` (path-separated); `tests/build_dirs.json` is also
-    supported (`--rust-build-dir` / `EMTRACE_RUST_BUILD_DIRS` for Rust)
+  - the C/C++ build dirs come from the `binaryDir` of the selected profile in
+    `c/profiles/cc.json` (pixi, nix, and plain toolchains all work without
+    flags); override with `--c-build-dir DIR` (repeatable) or
+    `EMTRACE_C_BUILD_DIRS` (path-separated), or `tests/build_dirs.json`. Without
+    a usable profile the run fails instead of silently testing nothing
+    (`--rust-build-dir` / `EMTRACE_RUST_BUILD_DIRS` for Rust)
 - **Python parser unit tests**: `just test_parser` (or `just test_parser_core` /
   `just test_parser_emtrace`)
 - **Python parser fuzz tests (long-running)**: `just fuzz`

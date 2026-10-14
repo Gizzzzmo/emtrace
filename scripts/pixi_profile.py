@@ -1,13 +1,19 @@
 """Generate the pixi CMake toolchain fragment and default profile wrapper.
 
-This is called by ``scripts/activate-pixi.bat`` on every pixi environment
-activation, and can be run manually with ``just init-pixi``.
+This is called by ``scripts/activate-pixi.bat`` on Windows and
+``scripts/activate-pixi.sh`` on macOS on every pixi environment activation, and
+can be run manually with ``just init-pixi``. Select the generated profile with
+``just switch pixi_clang cc``.
 
 - ``c/profiles/generated/pixi_clang.json`` is written unconditionally and only
   contains the machine-specific ``cc_toolchain`` preset (the clang/clang++
   paths).
 - ``c/profiles/pixi_clang.cc.json`` is the user-editable wrapper. It is written
   only when it does not exist yet, so local flag changes are preserved.
+
+No standard-library flags are needed: the conda ``clang++`` already searches its
+own libc++ headers in ``$CONDA_PREFIX/include/c++/v1``, which the ``clangxx``
+package installs next to the compiler.
 """
 
 from __future__ import annotations
@@ -47,12 +53,17 @@ def _is_under(path: Path, prefix: Path) -> bool:
 
 
 def _find_tool(prefix: Path, name: str) -> Path | None:
-    """Find *name* in the pixi environment, not just anywhere on PATH."""
+    """Find *name* in the pixi environment, not just anywhere on PATH.
+
+    The path is not canonicalized: the clang driver selects C or C++ mode from
+    the name it is invoked as (``clang`` vs ``clang++``), and the conda packages
+    ship both as symlinks to the same ``clang-<version>`` binary.
+    """
     found = shutil.which(name)
     if found is not None:
         candidate = Path(found)
         if _is_under(candidate, prefix):
-            return candidate.resolve()
+            return candidate.absolute()
 
     names = [name, f"{name}.exe"] if WINDOWS else [name]
     directories = [prefix / "bin", prefix / "Library" / "bin", prefix / "Scripts"]
@@ -60,7 +71,7 @@ def _find_tool(prefix: Path, name: str) -> Path | None:
         for candidate_name in names:
             candidate = directory / candidate_name
             if candidate.is_file() and (WINDOWS or os.access(candidate, os.X_OK)):
-                return candidate.resolve()
+                return candidate.absolute()
     return None
 
 

@@ -28,8 +28,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="DIR",
         help=(
             "C/C++ CMake build directory to test (repeatable). Relative paths "
-            "are resolved against the current directory. Defaults to "
-            "tests/build_dirs.json if present, else the built-in list."
+            "are resolved against the current directory. Without this option or "
+            "EMTRACE_C_BUILD_DIRS, tests/build_dirs.json is used if present, "
+            "else the 'binaryDir' of the selected profile in "
+            "c/profiles/cc.json; without either, the run fails."
         ),
     )
     group.addoption(
