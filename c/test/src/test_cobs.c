@@ -18,9 +18,14 @@ static size_t cobs_encode_chunks(
     uint8_t* out,
     size_t out_capacity
 ) {
-    test_buffer_t buffer = {.data = out, .capacity = out_capacity, .size = 0};
+    test_buffer_t buffer = {
+        .data = out,
+        .capacity = out_capacity,
+        .size = 0,
+    };
     emt_cobs_state_t state;
     emt_cobs_init(&state);
+
     for (size_t i = 0; i < n_chunks; i++) {
         emt_cobs_encode(chunks[i], sizes[i], &state, to_buffer, &buffer);
     }
@@ -39,6 +44,7 @@ static bool cobs_decode(
     if (encoded_size == 0 || encoded[encoded_size - 1] != 0) {
         return false;
     }
+
     size_t size = encoded_size - 1;
     size_t i = 0;
     size_t n = 0;
@@ -47,12 +53,14 @@ static bool cobs_decode(
         if (code == 0 || i + code - 1 > size) {
             return false;
         }
+
         for (size_t j = 1; j < code; j++) {
             if (encoded[i] == 0 || n == out_capacity) {
                 return false;
             }
             out[n++] = encoded[i++];
         }
+
         if (i < size && code != 0xFF) {
             if (n == out_capacity) {
                 return false;
@@ -60,6 +68,7 @@ static bool cobs_decode(
             out[n++] = 0;
         }
     }
+
     *out_size = n;
     return true;
 }
@@ -79,21 +88,26 @@ static bool roundtrips(const uint8_t* data, size_t size) {
             return false;
         }
     }
+
     if (!cobs_decode(encoded, encoded_size, decoded, sizeof(decoded), &decoded_size)) {
         return false;
     }
+
     if (decoded_size != size) {
         return false;
     }
+
     if (size == 0) {
         return true;
     }
+
     return memcmp(decoded, data, size) == 0;
 }
 
 /// Repeatable pseudo random bytes, where about every `zero_period`-th one is zero
 static void pseudo_random_bytes(uint8_t* out, size_t size, unsigned zero_period) {
     unsigned state = 12345;
+
     for (size_t i = 0; i < size; i++) {
         state = (state * 1103515245U) + 12345U;
         unsigned random = state >> 16;
