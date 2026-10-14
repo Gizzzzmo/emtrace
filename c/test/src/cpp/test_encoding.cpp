@@ -90,6 +90,7 @@ CXX_TEST(default_vector_and_ostream_sinks_agree_on_the_pointer) {
         (void) emt::Sink<std::ostream&>::out_ptr(
             sink_impl, reinterpret_cast<const void*>(0x123456700U)
         );
+        (void) std::move(sink_impl).finish();
     }
     const std::string written = stream.str();
 

@@ -377,12 +377,12 @@ enum : emt_size_t {
 #include <exception>
 #include <ios>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <syncstream>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -690,6 +690,13 @@ auto out_pointer(
     }
 }
 
+/// Guards whole-record writes to a stream. Shared by every stream sink, so that records emitted
+/// from different threads never interleave, even when they target different streams.
+inline auto stream_mutex() -> std::mutex& {
+    static std::mutex mutex;
+    return mutex;
+}
+
 } // namespace internal
 
 struct StdoutSink {};
@@ -702,7 +709,7 @@ struct Sink<StdoutSink&> {
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
     static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
-    Sink(StdoutSink, const void*, emt_size_t) : synced_stdout(std::cout) {}
+    Sink(StdoutSink, const void*, emt_size_t) : stream(std::cout) {}
 
     static auto begin() -> std::optional<Error> { return std::nullopt; }
 
@@ -715,14 +722,26 @@ struct Sink<StdoutSink&> {
     }
 
     auto out(const void* ptr, emt_size_t size) -> std::optional<Error> {
-        synced_stdout.write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(size));
+        if (size != 0) {
+            buffer.append(static_cast<const char*>(ptr), static_cast<std::size_t>(size));
+        }
         return std::nullopt;
     }
 
-    static auto finish() -> std::optional<Error> { return std::nullopt; }
+    /// Writes the whole record at once, so records from different threads never interleave. A
+    /// record that is abandoned before `finish` (e.g. because a wrapping sink failed) is dropped.
+    auto finish() -> std::optional<Error> {
+        const std::lock_guard<std::mutex> lock{internal::stream_mutex()};
+        if (!buffer.empty()) {
+            stream.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            buffer.clear();
+        }
+        return std::nullopt;
+    }
 
 private:
-    std::osyncstream synced_stdout;
+    std::ostream& stream;
+    std::string buffer;
 };
 
 static_assert(IsSink<StdoutSink&>);
@@ -735,7 +754,7 @@ struct Sink<std::ostream&> {
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
     static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
-    Sink(std::ostream& stream, const void*, emt_size_t) : synced_stdout(stream) {}
+    Sink(std::ostream& s, const void*, emt_size_t) : stream(s) {}
 
     static auto begin() -> std::optional<Error> { return std::nullopt; }
 
@@ -749,14 +768,26 @@ struct Sink<std::ostream&> {
     }
 
     auto out(const void* ptr, emt_size_t size) -> std::optional<Error> {
-        synced_stdout.write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(size));
+        if (size != 0) {
+            buffer.append(static_cast<const char*>(ptr), static_cast<std::size_t>(size));
+        }
         return std::nullopt;
     }
 
-    static auto finish() -> std::optional<Error> { return std::nullopt; }
+    /// Writes the whole record at once, so records from different threads never interleave. A
+    /// record that is abandoned before `finish` (e.g. because a wrapping sink failed) is dropped.
+    auto finish() -> std::optional<Error> {
+        const std::lock_guard<std::mutex> lock{internal::stream_mutex()};
+        if (!buffer.empty()) {
+            stream.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            buffer.clear();
+        }
+        return std::nullopt;
+    }
 
 private:
-    std::osyncstream synced_stdout;
+    std::ostream& stream;
+    std::string buffer;
 };
 
 struct DefaultSink {};
