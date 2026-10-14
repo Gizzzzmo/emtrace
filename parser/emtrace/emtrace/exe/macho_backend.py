@@ -125,8 +125,11 @@ def check_strippable(binary: Any, section: Any) -> list[Any]:
 
 def delete_symbols(binary: Any, symbols: list[Any]) -> int:
     """Delete static *symbols* from the symbol table; return the count."""
-    for symbol in symbols:
-        binary.remove_symbol(symbol.name)
+    # Debug builds add an N_STSYM debug symbol for every record, so one name can
+    # be resident several times. Deleting a name twice crashes LIEF, hence the
+    # deduplication; the debug entries are deleted along with the section data.
+    for name in dict.fromkeys(symbol.name for symbol in symbols):
+        binary.remove_symbol(name)
     return len(symbols)
 
 
