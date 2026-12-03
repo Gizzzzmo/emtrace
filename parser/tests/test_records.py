@@ -9,6 +9,8 @@ from emtrace.section.records import (
     FRAMING_SIZE,
     MAGIC_CONSTANT,
     MAX_NESTING_DEPTH,
+    PTR_ENCODING_CALIBRATED,
+    PTR_ENCODING_MGIC_DELTA,
     MgicRecord,
     TraceRecord,
     detect_byteorder,
@@ -215,9 +217,63 @@ def test_mgic_fields_and_round_trip() -> None:
     assert parsed.value.magic_offset == data[5]
     assert parsed.value.size_t_size == 4
     assert parsed.value.byteorder == "big"
+    assert parsed.value.ptr_encoding_id == PTR_ENCODING_CALIBRATED
     assert (
         parsed.value.to_dict() == MgicRecord.from_dict(parsed.value.to_dict()).to_dict()
     )
+
+
+def test_mgic_v2_reads_the_pointer_encoding() -> None:
+    data = build_mgic_record(
+        ptr_size=4,
+        alignment_power=2,
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        magic_version=(2, 0),
+    )
+    parsed = parse_record(data, 0)
+    assert parsed.ok
+    assert isinstance(parsed.value, MgicRecord)
+    assert parsed.value.version == (2, 0)
+    assert parsed.value.ptr_encoding_id == PTR_ENCODING_MGIC_DELTA
+    assert (
+        parsed.value.to_dict() == MgicRecord.from_dict(parsed.value.to_dict()).to_dict()
+    )
+
+
+def test_mgic_v2_allows_a_zero_ptr_width_for_delta_pointers() -> None:
+    data = build_mgic_record(
+        ptr_size=0,
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        magic_version=(2, 0),
+    )
+    parsed = parse_record(data, 0)
+    assert parsed.ok
+    assert isinstance(parsed.value, MgicRecord)
+    assert parsed.value.ptr_size == 0
+
+
+def test_mgic_v2_rejects_calibrated_and_unknown_pointer_encodings() -> None:
+    for encoding in (PTR_ENCODING_CALIBRATED, 99):
+        data = build_mgic_record(
+            ptr_size=4,
+            ptr_encoding_id=encoding,
+            magic_version=(2, 0),
+        )
+        parsed = parse_record(data, 0)
+        assert isinstance(parsed.value, MgicRecord)
+        assert not parsed.ok
+        assert any(
+            f"unknown ptr_encoding_id={encoding}" in issue.message
+            for issue in parsed.errors
+        )
+
+
+def test_mgic_v2_payload_must_contain_the_pointer_encoding() -> None:
+    # A v2 framing with only the v1 payload is truncated.
+    data = _resize_record(build_mgic_record(magic_version=(2, 0)), 35)
+    parsed = parse_record(data, 0)
+    assert parsed.value is None
+    assert any("payload truncated" in issue.message for issue in parsed.errors)
 
 
 def test_mgic_invalid_alignment_and_encoding_are_both_reported() -> None:

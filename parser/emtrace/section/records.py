@@ -40,7 +40,7 @@ FRAMING_SIZE = 14
 #: independently; a record is decodable when its major version matches a known
 #: one and its minor version is at least the known minor version.
 KNOWN_VERSIONS: dict[bytes, list[tuple[int, int]]] = {
-    b"MGIC": [(1, 0)],
+    b"MGIC": [(1, 0), (2, 0)],
     b"TRCE": [(1, 0), (2, 0), (3, 0)],
 }
 KNOWN_RECORD_TYPES: list[bytes] = list(KNOWN_VERSIONS)
@@ -53,9 +53,24 @@ MAGIC_CONSTANT: bytes = bytes.fromhex(
     "d197f522d9269fd1ad703392f659dfd0fbecbd60971325e89201b25a385d9ec7"
 )
 #: magic constant + sizeof(emt_ptr_t) + alignment power + encoding id.
-MGIC_PAYLOAD_SIZE = 35
+MGIC_V1_PAYLOAD_SIZE = 35
+#: magic constant + sizeof(emt_ptr_t) + alignment power + encoding id +
+#: pointer encoding id.
+MGIC_V2_PAYLOAD_SIZE = 36
 
 VALID_ENCODING_IDS = (0, 1, 2)
+
+#: MGIC 1.x implicitly uses the calibrated pointer encoding. MGIC 2.x stores
+#: an explicit pointer encoding id after the stream encoding id.
+PTR_ENCODING_CALIBRATED = 0
+PTR_ENCODING_ABSOLUTE = 1
+PTR_ENCODING_MGIC_DELTA = 2
+VALID_PTR_ENCODING_IDS = (PTR_ENCODING_ABSOLUTE, PTR_ENCODING_MGIC_DELTA)
+PTR_ENCODING_NAMES: dict[int, str] = {
+    PTR_ENCODING_CALIBRATED: "calibrated",
+    PTR_ENCODING_ABSOLUTE: "absolute",
+    PTR_ENCODING_MGIC_DELTA: "mgic-delta",
+}
 MAX_ALIGNMENT_POWER = 63
 #: Limit on the nesting depth of type trees (a parser limit, not a spec one).
 MAX_NESTING_DEPTH = 64
@@ -159,6 +174,7 @@ class MgicRecord:
     ptr_size: int
     alignment_power: int
     encoding_id: int
+    ptr_encoding_id: int
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -170,6 +186,7 @@ class MgicRecord:
             "ptr_size": self.ptr_size,
             "alignment_power": self.alignment_power,
             "encoding_id": self.encoding_id,
+            "ptr_encoding_id": self.ptr_encoding_id,
         }
 
     @staticmethod
@@ -187,6 +204,7 @@ class MgicRecord:
             ptr_size=int(data["ptr_size"]),
             alignment_power=int(data["alignment_power"]),
             encoding_id=int(data["encoding_id"]),
+            ptr_encoding_id=int(data.get("ptr_encoding_id", PTR_ENCODING_CALIBRATED)),
         )
 
 
@@ -564,9 +582,10 @@ def _parse_framing(data: bytes, offset: int, parsed: ParsedRecord) -> Framing | 
 def _parse_mgic(r: _RecordReader) -> MgicRecord:
     start = r.framing.payload_offset
     left = r.end - start
-    if left < MGIC_PAYLOAD_SIZE:
+    payload_size = MGIC_V1_PAYLOAD_SIZE if r.framing.major < 2 else MGIC_V2_PAYLOAD_SIZE
+    if left < payload_size:
         r.fatal(
-            f"payload truncated: {MGIC_PAYLOAD_SIZE} bytes needed, {left} left in the "
+            f"payload truncated: {payload_size} bytes needed, {left} left in the "
             f"record",
             start,
             left,
@@ -578,7 +597,14 @@ def _parse_mgic(r: _RecordReader) -> MgicRecord:
     r.span(start + 32, start + 33, "sizeof(emt_ptr_t)", str(ptr_size))
     r.span(start + 33, start + 34, "alignment power", str(alignment_power))
     r.span(start + 34, start + 35, "encoding id", str(encoding_id))
-    if ptr_size == 0:
+
+    if r.framing.major >= 2:
+        ptr_encoding_id = r.data[start + 35]
+        r.span(start + 35, start + 36, "pointer encoding id", str(ptr_encoding_id))
+    else:
+        ptr_encoding_id = PTR_ENCODING_CALIBRATED
+
+    if ptr_size == 0 and ptr_encoding_id != PTR_ENCODING_MGIC_DELTA:
         r.error("sizeof(emt_ptr_t) is 0", start + 32, 1)
     if alignment_power > MAX_ALIGNMENT_POWER:
         r.error(
@@ -591,6 +617,13 @@ def _parse_mgic(r: _RecordReader) -> MgicRecord:
             start + 34,
             1,
         )
+    if r.framing.major >= 2 and ptr_encoding_id not in VALID_PTR_ENCODING_IDS:
+        r.error(
+            f"unknown ptr_encoding_id={ptr_encoding_id} (expected one of "
+            f"{list(VALID_PTR_ENCODING_IDS)})",
+            start + 35,
+            1,
+        )
     return MgicRecord(
         record_start=r.start,
         magic_offset=start,
@@ -600,6 +633,7 @@ def _parse_mgic(r: _RecordReader) -> MgicRecord:
         ptr_size=ptr_size,
         alignment_power=alignment_power,
         encoding_id=encoding_id,
+        ptr_encoding_id=ptr_encoding_id,
     )
 
 

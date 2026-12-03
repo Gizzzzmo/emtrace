@@ -184,6 +184,24 @@ def test_check_mgic_bad_encoding():
     assert any("unknown encoding_id=5" in e for e in errors)
 
 
+def test_check_mgic_v2_bad_pointer_encoding():
+    data = build_mgic_record(ptr_encoding_id=0, magic_version=(2, 0))
+    _, errors = run_check(data)
+    assert any("unknown ptr_encoding_id=0" in e for e in errors)
+
+
+def test_check_delta_pointers_have_no_pointer_width_bound():
+    mgic = build_mgic_record(
+        ptr_size=1,
+        alignment_power=0,
+        ptr_encoding_id=2,
+        magic_version=(2, 0),
+    )
+    data = mgic + b"\x00" * (300 - len(mgic)) + build_trce_record()
+    _, errors = run_check(data)
+    assert not any("cannot be represented" in e for e in errors)
+
+
 def test_check_trce_invalid_flag():
     data = build_mgic_record() + build_trce_record(
         fmt_string="{0}", args=[("int", 4, 7, [])]
@@ -266,13 +284,17 @@ def test_export_has_version_and_round_trips_records():
     section = build_mgic_record() + build_trce_record(
         fmt_string="export {0}", args=[("int", 4, 0, [])]
     )
-    report = export_section(section)
+    report = export_section(
+        section, section_address=0x40_0000, position_independent=False
+    )
     assert report.ok
     assert report.output is not None
     assert report.output["emtrace_version"] == emtrace.__version__
     loaded = load_export(report.output)
     assert loaded.ok
     assert loaded.mgic is not None
+    assert loaded.section_address == 0x40_0000
+    assert loaded.position_independent is False
     assert len(loaded.records) == 1
     assert next(iter(loaded.records.values())).fmt_string == "export {0}"
 

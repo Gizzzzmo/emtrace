@@ -74,6 +74,8 @@ def cmd_run(args: Any) -> int:
         args.debug_script,
         args.test,
         drop_undecodable=args.drop_undecodable,
+        load_offset=args.load_offset,
+        section_address=args.section_address,
         issue_sink=print_issue,
     )
     # flush

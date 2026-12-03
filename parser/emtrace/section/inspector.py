@@ -24,6 +24,7 @@ from ..exe._lief import HAS_LIEF, lief_missing_error, parse_binary
 from ..stream.formatters import FORMATTERS
 from .records import (
     MAX_ALIGNMENT_POWER,
+    PTR_ENCODING_MGIC_DELTA,
     MgicRecord,
     ParsedRecord,
     TraceRecord,
@@ -163,7 +164,8 @@ def check_section(
     # offset, an offset at or above the modulus can never be representable.
     # (The load address must additionally keep the runtime addresses below the
     # modulus, which cannot be verified from the section bytes alone.)
-    if mgic.ptr_size > 0:
+    # MGIC-delta pointers are varints and do not have this bound.
+    if mgic.ptr_encoding_id != PTR_ENCODING_MGIC_DELTA and mgic.ptr_size > 0:
         address_modulus = 2 ** (8 * mgic.ptr_size + power)
         for start in record_starts:
             if start >= address_modulus:

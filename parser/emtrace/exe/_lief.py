@@ -19,6 +19,7 @@ This module is the only place that touches ``lief`` availability:
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -65,10 +66,51 @@ def find_section_bytes(
     trace_info_file: Path, section_name: str, parse: Callable[[Path], Any | None]
 ) -> bytes | None:
     """Extract section bytes via *parse* (Tier 1: ``None`` when absent)."""
+    info = find_section_info(trace_info_file, section_name, parse)
+    return info.content if info is not None else None
+
+
+@dataclass(frozen=True)
+class SectionInfo:
+    """Section bytes plus the metadata needed to decode absolute pointers."""
+
+    content: bytes
+    #: Link-time virtual address of the section's first byte, when known.
+    address: int | None
+    #: Whether the image can be loaded at an arbitrary address, when known.
+    position_independent: bool | None
+
+
+def _section_address(binary: Any, section: Any) -> int | None:
+    """The link-time address of *section* in *binary*, when available."""
+    address = getattr(section, "virtual_address", None)
+    if address is None:
+        return None
+    try:
+        if _lief is not None and isinstance(binary, _lief.PE.Binary):
+            imagebase = binary.optional_header.imagebase
+            return int(imagebase) + int(address)
+        return int(address)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def find_section_info(
+    trace_info_file: Path, section_name: str, parse: Callable[[Path], Any | None]
+) -> SectionInfo | None:
+    """Extract section bytes and address metadata via *parse*.
+
+    Returns ``None`` when the file cannot be parsed or has no such section.
+    """
     exe = parse(trace_info_file)
     if exe is None:
         return None
     section = exe.get_section(section_name)
     if section is None:
         return None
-    return bytes(section.content)
+    pie = getattr(exe, "is_pie", None)
+    return SectionInfo(
+        content=bytes(section.content),
+        address=_section_address(exe, section),
+        position_independent=pie if isinstance(pie, bool) else None,
+    )

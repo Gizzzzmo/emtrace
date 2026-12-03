@@ -6,26 +6,33 @@ by the runtime data version. Type ids play no role here (see
 ``TRACE_FORMAT.md``); they are only used in stage 2
 (:mod:`emtrace.stream.decoding`) to turn the byte tree into Python values.
 
-The framer is a pure function of a type tree and a :class:`ByteReader`, so it
-can equally be applied to a stream, a COBS frame, or a byte range that has
-already been framed (e.g. to re-interpret it with a different type tree).
+The framer is a pure function of a type tree and a byte source — a
+:class:`ByteReader` for bytes that have already been framed, or a
+:class:`FrameReader` for a stream or COBS frames — so it can equally be
+applied to a stream, a COBS frame, or a byte range that has already been
+framed (e.g. to re-interpret it with a different type tree).
 """
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, NoReturn
+from typing import Literal, NoReturn, override
 
 from ..errors import Issue
 from ..section.records import MAX_NESTING_DEPTH, TraceRecord
 from ..section.type_tree import TypeNode
+from .cobs import cobs_get_frame
 
 __all__ = [
     "ByteNode",
     "ByteReader",
+    "CobsFrameReader",
+    "FrameReader",
     "FramedEvent",
     "FramingError",
+    "RawFrameReader",
     "dump_byte_tree",
     "frame_args",
     "frame_value",
@@ -62,6 +69,205 @@ class FramingError(Exception):
         return Issue.error(
             self.message, self.offset, self.length, (*base_path, *self.path)
         )
+
+
+class FrameReader(ABC):
+    """A cursor over the bytes of one frame at a time.
+
+    Subclasses decide where the frames come from (a raw stream, COBS, ...),
+    while the framer only relies on the cursor API (:meth:`ensure`,
+    :meth:`take`, :attr:`pos`, :attr:`buffer`, :attr:`bounded`,
+    :attr:`remaining`).
+
+    After :meth:`next_frame` returns:
+
+    - ``True``: :attr:`pos` is 0 and :attr:`buffer` holds the new frame.
+    - ``False``: there are no more frames; the buffer is empty and
+      :meth:`take` returns ``None``.
+    - an :class:`Issue`: there is no current frame; the buffer is empty,
+      ``pos`` is 0, :meth:`ensure` returns ``False`` and the caller must not
+      call :meth:`take`. Bounded readers may be advanced again to attempt to
+      recover; unbounded readers are at their end.
+    """
+
+    def __init__(self, initial_buffer: bytearray) -> None:
+        super().__init__()
+        self.pos: int = 0
+        self.buffer: bytearray = initial_buffer
+
+    @abstractmethod
+    def next_frame(self, skip_remaining: bool = False) -> tuple[bytes, bool | Issue]:
+        """Advance to the next frame.
+
+        Returns any bytes that were passed through before the frame (``b""``
+        if none) and either a bool or an :class:`Issue`:
+
+        - ``False``: there are no more frames.
+        - ``True``: the reader is positioned at the next frame.
+        - an :class:`Issue`: the reader could not be advanced to a frame.
+
+        *skip_remaining* tells the reader that the current frame's payload is
+        unusable, so whatever is left of it should be skipped. Readers that
+        cannot resynchronize (e.g. a raw stream) return an :class:`Issue`.
+        """
+
+    @property
+    @abstractmethod
+    def bounded(self) -> bool:
+        """Whether the total number of bytes for the current frame is known up front."""
+
+    @property
+    @abstractmethod
+    def remaining(self) -> int | None:
+        """Number of unread bytes, or ``None`` when reading from a stream."""
+
+    @abstractmethod
+    def ensure(self, n: int) -> bool:
+        """Make ``n`` bytes after :attr:`pos` available; False if impossible."""
+
+    @abstractmethod
+    def available(self) -> int:
+        """Number of bytes after :attr:`pos` that have been read so far."""
+
+    def take(self, n: int) -> memoryview | None:
+        """Consume and return ``n`` bytes as a view, or ``None`` if short.
+
+        The view aliases :attr:`buffer`; copy it if it must outlive the next
+        :meth:`next_frame` or :meth:`ensure` call.
+        """
+        if not self.ensure(n):
+            return None
+        data = memoryview(self.buffer)[self.pos : self.pos + n]
+        self.pos += n
+        return data
+
+
+class RawFrameReader(FrameReader):
+    """Reads unframed events: the type tree alone determines their length.
+
+    The *istream* must only return fewer than *n* bytes at its end (see
+    ``_read_fully`` in :mod:`emtrace.stream.engine`). One byte is polled in
+    :meth:`next_frame` to detect the end of the stream.
+    """
+
+    def __init__(self, istream: Callable[[int], bytes]) -> None:
+        super().__init__(bytearray())
+        self._istream: Callable[[int], bytes] = istream
+        self._eof: bool = False
+        self._begun: bool = False
+
+    @override
+    def next_frame(self, skip_remaining: bool = False) -> tuple[bytes, bool | Issue]:
+        self.buffer.clear()
+        self.pos: int = 0
+        self._begun = True
+
+        if self._eof:
+            return b"", False
+        if skip_remaining:
+            # Without frame boundaries there is no way to find the next event.
+            self._eof = True
+            return b"", Issue.error(
+                "Raw Frame Reader can't resynchronize to skip remaining bytes in a frame."
+            )
+        if not self.ensure(1):
+            return b"", False
+        return b"", True
+
+    @property
+    @override
+    def bounded(self) -> bool:
+        return False
+
+    @property
+    @override
+    def remaining(self) -> None:
+        return None
+
+    @override
+    def ensure(self, n: int) -> bool:
+        if not self._begun:
+            return False
+
+        missing = self.pos + n - len(self.buffer)
+        while missing > 0 and not self._eof:
+            chunk = self._istream(min(missing, _MAX_CHUNK))
+            if not chunk:
+                self._eof = True
+                break
+            self.buffer.extend(chunk)
+            missing -= len(chunk)
+        return self.pos + n <= len(self.buffer)
+
+    @override
+    def available(self) -> int:
+        if not self._begun:
+            return 0
+        return len(self.buffer) - self.pos
+
+
+class CobsFrameReader(FrameReader):
+    """Reads one COBS frame at a time from *istream*.
+
+    Like :class:`RawFrameReader`, the *istream* must only return fewer than
+    *n* bytes at its end (see ``_read_fully`` in
+    :mod:`emtrace.stream.engine`); COBS decoding relies on getting the
+    requested block sizes.
+
+    COBS frames are self-delimiting: any unread remainder of the current
+    frame is discarded together with its buffer, so *skip_remaining* needs no
+    special handling here.
+    """
+
+    def __init__(
+        self, istream: Callable[[int], bytes], passthrough: bool = False
+    ) -> None:
+        super().__init__(bytearray())
+        self._istream: Callable[[int], bytes] = istream
+        self._passthrough: bool = passthrough
+
+    @override
+    def next_frame(self, skip_remaining: bool = False) -> tuple[bytes, bool | Issue]:
+        self.buffer.clear()
+        self.pos: int = 0
+
+        decoded_cobs_frame, passed_through, err = cobs_get_frame(
+            self._istream, self._passthrough
+        )
+
+        if err is not None:
+            partial = decoded_cobs_frame or b""
+            return passed_through, Issue.error(
+                f"COBS decoding error: {err}. "
+                f"decoded frame until error: {partial.hex(' ')}"
+            )
+
+        # A None frame (and no error) signals the end of the stream. An empty
+        # bytes object is a valid (empty) COBS frame.
+        if decoded_cobs_frame is None:
+            return passed_through, False
+
+        self.buffer.extend(decoded_cobs_frame)
+        return passed_through, True
+
+    @property
+    @override
+    def bounded(self) -> bool:
+        return True
+
+    @property
+    @override
+    def remaining(self) -> int:
+        return len(self.buffer) - self.pos
+
+    @override
+    def ensure(self, n: int) -> bool:
+        return self.pos + n <= len(self.buffer)
+
+    @override
+    def available(self) -> int:
+        """Number of bytes after :attr:`pos` that have been read so far."""
+        return len(self.buffer) - self.pos
 
 
 class ByteReader:
@@ -120,6 +326,11 @@ class ByteReader:
         return data
 
 
+#: A byte source for the framer: pre-framed bytes (:class:`ByteReader`) or a
+#: stream/frame reader (:class:`FrameReader`).
+Reader = ByteReader | FrameReader
+
+
 @dataclass
 class ByteNode:
     """The bytes of one value, split according to its :class:`TypeNode`.
@@ -161,11 +372,11 @@ class FramedEvent:
 class _Framer:
     def __init__(
         self,
-        reader: ByteReader,
+        reader: Reader,
         runtime_data_version: tuple[int, int],
         byteorder: Literal["little", "big"],
     ) -> None:
-        self.r: ByteReader = reader
+        self.r: Reader = reader
         self.v1_prefix: bool = runtime_data_version < (2, 0)
         self.byteorder: Literal["little", "big"] = byteorder
         self.path: list[str] = []
@@ -360,7 +571,7 @@ class _Framer:
 
 def frame_value(
     node: TypeNode,
-    reader: ByteReader,
+    reader: Reader,
     runtime_data_version: tuple[int, int],
     byteorder: Literal["little", "big"],
 ) -> ByteNode:
@@ -368,7 +579,7 @@ def frame_value(
     return _Framer(reader, runtime_data_version, byteorder).node(node, 0)
 
 
-def frame_args(record: TraceRecord, reader: ByteReader) -> FramedEvent:
+def frame_args(record: TraceRecord, reader: Reader) -> FramedEvent:
     """Frame all arguments of *record* from *reader* (never raises)."""
     framer = _Framer(reader, record.runtime_data_version, record.byteorder)
     args: list[ByteNode] = []

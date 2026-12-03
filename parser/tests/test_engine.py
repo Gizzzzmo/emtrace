@@ -23,6 +23,7 @@ from .builders import (
     build_trce_record,
     cobs_encode,
     composite,
+    encode_delta_pointer,
     encode_pointer,
     leaf,
     leb128,
@@ -36,19 +37,41 @@ class Section:
     """A section with an MGIC record followed by the given TRCE records."""
 
     def __init__(
-        self, *records: bytes, encoding_id: int = 0, alignment_power: int = 2
+        self,
+        *records: bytes,
+        encoding_id: int = 0,
+        alignment_power: int = 2,
+        mgic_version: tuple[int, int] = (1, 0),
+        ptr_encoding_id: int = 1,
+        ptr_size: int = PTR,
     ) -> None:
         mgic = build_mgic_record(
-            ptr_size=PTR, encoding_id=encoding_id, alignment_power=alignment_power
+            ptr_size=ptr_size,
+            encoding_id=encoding_id,
+            alignment_power=alignment_power,
+            ptr_encoding_id=ptr_encoding_id,
+            magic_version=mgic_version,
         )
         self.records: list[bytes] = [mgic, *records]
         self.alignment_power: int = alignment_power
+        self.ptr_encoding_id: int = ptr_encoding_id
         self.data: bytes = build_section(self.records, alignment_power)
         self.offsets: list[int] = record_offsets(self.records, alignment_power)
 
     def pointer(self, index: int) -> bytes:
         """The record pointer of record *index* (0 is the MGIC record)."""
         return encode_pointer(self.offsets[index], PTR, self.alignment_power)
+
+    def absolute_pointer(self, index: int, section_address: int) -> bytes:
+        """An absolute pointer to record *index* for a section at *section_address*."""
+        address = section_address + self.offsets[index]
+        return (address >> self.alignment_power).to_bytes(PTR, "little")
+
+    def delta_pointer(self, index: int) -> bytes:
+        """An MGIC-relative pointer to record *index*."""
+        return encode_delta_pointer(
+            self.offsets[index], self.offsets[0], self.alignment_power
+        )
 
 
 def run(
@@ -84,6 +107,11 @@ def cobs_stream(section: Section, *events: bytes) -> bytes:
     return b"".join(cobs_encode(e) for e in (section.pointer(0), *events))
 
 
+def runtime_pointer(section_offset: int, aslr: int) -> bytes:
+    """Encode *section_offset* as an absolute runtime address with *aslr*."""
+    return ((section_offset + aslr) >> 2).to_bytes(PTR, "little")
+
+
 INT_RECORD = build_trce_record("{0} and {1}\n", args=[leaf("int", 4), leaf("int", 4)])
 STRING_RECORD = build_trce_record(
     "<{0}>\n", args=[leaf("string", 1, "null_terminated")]
@@ -103,6 +131,168 @@ def test_raw_stream(tmp_path: Path):
     assert issues == []
     assert out == "1 and -2\n<hey>\n3 and 4\n"
     assert report.records == 3
+
+
+def test_nonzero_aslr_offset(tmp_path: Path):
+    section = Section(INT_RECORD)
+    aslr = 0x1000
+    stream = (
+        runtime_pointer(section.offsets[0], aslr)
+        + runtime_pointer(section.offsets[1], aslr)
+        + struct.pack("<ii", 5, 6)
+    )
+    report, out, _ = run(tmp_path, section, stream)
+    assert report.ok, report.errors
+    assert out == "5 and 6\n"
+
+
+def test_v2_absolute_pointers_with_section_base(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    section_address = 0x40_0000
+    load_offset = 0x10_0000
+    base = section_address + load_offset
+    stream = section.absolute_pointer(1, base) + struct.pack("<ii", 5, 6)
+    report, out, _ = run(
+        tmp_path,
+        section,
+        stream,
+        section_address=section_address,
+        load_offset=load_offset,
+    )
+    assert report.ok, report.errors
+    assert out == "5 and 6\n"
+
+
+def test_v2_absolute_pointers_need_a_load_offset_for_raw_input(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    stream = section.absolute_pointer(1, 0x40_0000) + struct.pack("<ii", 5, 6)
+    report, out, _ = run(tmp_path, section, stream, section_address=0x40_0000)
+    assert out == ""
+    assert any("load_offset" in issue.message for issue in report.errors)
+
+
+def test_v2_absolute_pointers_use_json_section_metadata(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    section_address = 0x40_0000
+    exported = export_section(
+        section.data, section_address=section_address, position_independent=False
+    )
+    assert exported.output is not None
+    trace_info = tmp_path / "trace.json"
+    _ = trace_info.write_text(json.dumps(exported.output), encoding="utf-8")
+    stream = section.absolute_pointer(1, section_address) + struct.pack("<ii", 5, 6)
+    report, out, _ = run(
+        tmp_path,
+        section,
+        stream,
+        file_format="json",
+        trace_info=trace_info,
+    )
+    assert report.ok, report.errors
+    assert out == "5 and 6\n"
+
+
+def test_v2_absolute_pointers_require_load_offset_for_pie_json(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    section_address = 0x40_0000
+    exported = export_section(
+        section.data, section_address=section_address, position_independent=True
+    )
+    assert exported.output is not None
+    trace_info = tmp_path / "trace.json"
+    _ = trace_info.write_text(json.dumps(exported.output), encoding="utf-8")
+    stream = section.absolute_pointer(1, section_address) + struct.pack("<ii", 5, 6)
+    report, out, _ = run(
+        tmp_path,
+        section,
+        stream,
+        file_format="json",
+        trace_info=trace_info,
+    )
+    assert out == ""
+    assert any("position-independent" in issue.message for issue in report.errors)
+
+
+def test_v2_absolute_pointers_accept_a_load_offset_for_pie_json(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    section_address = 0x40_0000
+    load_offset = 0x10_0000
+    exported = export_section(
+        section.data, section_address=section_address, position_independent=True
+    )
+    assert exported.output is not None
+    trace_info = tmp_path / "trace.json"
+    _ = trace_info.write_text(json.dumps(exported.output), encoding="utf-8")
+    stream = section.absolute_pointer(1, section_address + load_offset) + struct.pack(
+        "<ii", 5, 6
+    )
+    report, out, _ = run(
+        tmp_path,
+        section,
+        stream,
+        file_format="json",
+        trace_info=trace_info,
+        load_offset=load_offset,
+    )
+    assert report.ok, report.errors
+    assert out == "5 and 6\n"
+
+
+def test_v2_absolute_pointers_need_a_section_address(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    stream = section.absolute_pointer(1, 0x40_0000) + struct.pack("<ii", 5, 6)
+    report, out, _ = run(tmp_path, section, stream, load_offset=0)
+    assert out == ""
+    assert any("section_address" in issue.message for issue in report.errors)
+
+
+def test_v2_absolute_pointers_require_an_aligned_base(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=1)
+    stream = section.absolute_pointer(1, 0x40_0000) + struct.pack("<ii", 5, 6)
+    report, out, _ = run(
+        tmp_path,
+        section,
+        stream,
+        section_address=0x40_0001,
+        load_offset=0,
+    )
+    assert out == ""
+    assert any("not aligned" in issue.message for issue in report.errors)
+
+
+def test_v2_mgic_delta_pointers_do_not_need_calibration(tmp_path: Path):
+    section = Section(INT_RECORD, STRING_RECORD, mgic_version=(2, 0), ptr_encoding_id=2)
+    stream = (
+        section.delta_pointer(1)
+        + struct.pack("<ii", 5, 6)
+        + section.delta_pointer(2)
+        + b"hey\x00"
+    )
+    report, out, _ = run(tmp_path, section, stream)
+    assert report.ok, report.errors
+    assert out == "5 and 6\n<hey>\n"
+
+
+def test_v2_mgic_delta_pointers_in_cobs_frames(tmp_path: Path):
+    section = Section(INT_RECORD, encoding_id=1, mgic_version=(2, 0), ptr_encoding_id=2)
+    stream = cobs_encode(section.delta_pointer(1) + struct.pack("<ii", 5, 6))
+    report, out, _ = run(tmp_path, section, stream)
+    assert report.ok, report.errors
+    assert out == "5 and 6\n"
+
+
+def test_v2_mgic_delta_stream_may_be_empty(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=2)
+    report, out, _ = run(tmp_path, section, b"")
+    assert report.ok, report.errors
+    assert out == ""
+
+
+def test_v2_mgic_delta_truncated_varint(tmp_path: Path):
+    section = Section(INT_RECORD, mgic_version=(2, 0), ptr_encoding_id=2)
+    report, out, _ = run(tmp_path, section, b"\x80")
+    assert out == ""
+    assert any("record pointer" in issue.message for issue in report.errors)
 
 
 def test_partial_reads_like_sockets(tmp_path: Path):
@@ -239,6 +429,32 @@ def test_leftover_bytes_in_cobs_frame(tmp_path: Path):
     assert any("leftover" in e.message for e in report.errors)
 
 
+def test_cobs_passthrough_stream(tmp_path: Path):
+    section = Section(INT_RECORD, encoding_id=2)
+    stream = (
+        b"noise"
+        + b"\x00"
+        + cobs_encode(section.pointer(0))
+        + b"\x00"
+        + cobs_encode(section.pointer(1) + struct.pack("<ii", 1, 2))
+    )
+    report, out, _ = run(tmp_path, section, stream)
+    assert report.ok, report.errors
+    assert out == "noise1 and 2\n"
+
+
+def test_empty_cobs_frame_is_an_error_not_eof(tmp_path: Path):
+    section = Section(INT_RECORD, encoding_id=1)
+    stream = cobs_stream(
+        section,
+        b"",
+        section.pointer(1) + struct.pack("<ii", 1, 2),
+    )
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "1 and 2\n"
+    assert any("record pointer" in e.message for e in report.errors)
+
+
 def test_pointer_to_invalid_record(tmp_path: Path):
     broken = build_trce_record("{0}\n", args=[Entry("int", 4, 7)])
     section = Section(broken, INT_RECORD, encoding_id=1)
@@ -343,7 +559,7 @@ def test_json_export_of_other_version_is_rejected(tmp_path: Path):
     assert any("Re-export" in e.message for e in report.errors)
 
 
-@pytest.mark.parametrize("encoding_id", [0, 1])
+@pytest.mark.parametrize("encoding_id", [0, 1, 2])
 def test_empty_stream(tmp_path: Path, encoding_id: int):
     report, out, _ = run(tmp_path, Section(encoding_id=encoding_id), b"")
     assert out == ""

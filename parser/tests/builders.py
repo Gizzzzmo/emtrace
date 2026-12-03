@@ -118,12 +118,15 @@ def build_mgic_record(
     ptr_size: int = 8,
     alignment_power: int = 0,
     encoding_id: int = 0,
+    ptr_encoding_id: int = 1,
     magic_version: tuple[int, int] = (1, 0),
     prefix: bytes = b"",
     layout: Layout | None = None,
 ) -> bytes:
     """Build a spec-correct MGIC record, prefixed with *prefix*."""
     payload = MAGIC_CONSTANT + bytes([ptr_size, alignment_power, encoding_id])
+    if magic_version[0] >= 2:
+        payload += bytes([ptr_encoding_id])
     record = _build(
         b"MGIC",
         lambda _offset: payload,
@@ -397,6 +400,32 @@ def encode_pointer(
     """The little-endian record pointer of an event (with an ASLR offset of 0)."""
     assert section_offset % 2**alignment_power == 0
     return (section_offset >> alignment_power).to_bytes(ptr_size, "little")
+
+
+def zigzag(value: int) -> int:
+    """Map a signed integer to an unsigned one (zigzag encoding)."""
+    return (value << 1) if value >= 0 else ((-value << 1) - 1)
+
+
+def encode_absolute_pointer(
+    section_offset: int,
+    section_address: int,
+    ptr_size: int,
+    alignment_power: int = 0,
+) -> bytes:
+    """An absolute shifted pointer for a record at *section_offset*."""
+    address = section_address + section_offset
+    assert address % 2**alignment_power == 0
+    return (address >> alignment_power).to_bytes(ptr_size, "little")
+
+
+def encode_delta_pointer(
+    section_offset: int, mgic_offset: int, alignment_power: int = 0
+) -> bytes:
+    """An MGIC-relative zigzag-varint pointer for a record at *section_offset*."""
+    delta = section_offset - mgic_offset
+    assert delta % 2**alignment_power == 0
+    return leb128(zigzag(delta >> alignment_power))
 
 
 def cobs_encode(data: bytes) -> bytes:

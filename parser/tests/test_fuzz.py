@@ -54,6 +54,7 @@ from .builders import (
     build_section,
     build_trce_record,
     cobs_encode,
+    encode_delta_pointer,
     encode_pointer,
     encode_value,
     record_offsets,
@@ -427,3 +428,49 @@ def test_engine_is_total(section_and_stream: tuple[bytes, bytes], drop: bool):
 def test_engine_is_total_on_corrupted_sections(data: st.DataObject):
     section, stream = data.draw(streams())
     _run(data.draw(corrupted(section)), stream)
+
+
+@st.composite
+def delta_streams(draw: st.DrawFn) -> tuple[bytes, bytes]:
+    """A v2 section and a (possibly corrupted) MGIC-delta stream for it."""
+    encoding_id = draw(st.integers(0, 2))
+    built = draw(st.lists(trace_records(), max_size=3))
+    records = [
+        build_mgic_record(
+            ptr_size=4,
+            encoding_id=encoding_id,
+            alignment_power=2,
+            ptr_encoding_id=2,
+            magic_version=(2, 0),
+        )
+    ]
+    records += [r for r, _ in built]
+    section = build_section(records, 2)
+    offsets = record_offsets(records, 2)
+    events: list[bytes] = []
+    for _ in range(draw(st.integers(0, 4))):
+        if len(records) > 1 and draw(st.booleans()):
+            index = draw(st.integers(1, len(records) - 1))
+            args: list[TypeNode] = _normalized(built[index - 1][1]["args"])
+            payload = b""
+            for arg in args:
+                try:
+                    payload += encode_value(arg, draw(raw_values(arg)))
+                except AmbiguousValue:
+                    payload += b"\x00"
+            events.append(encode_delta_pointer(offsets[index], offsets[0], 2) + payload)
+        else:
+            events.append(draw(st.binary(max_size=24)))
+    if encoding_id == 0:
+        stream = b"".join(events)
+    else:
+        stream = b"".join(cobs_encode(e) for e in events)
+    if draw(st.booleans()):
+        stream = draw(corrupted(stream))
+    return section, stream
+
+
+@given(delta_streams())
+def test_engine_is_total_on_delta_streams(section_and_stream: tuple[bytes, bytes]):
+    section, stream = section_and_stream
+    _run(section, stream)

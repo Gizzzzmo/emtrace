@@ -19,6 +19,11 @@ from . import edit_cmds, read_cmds, run_cmd, version_cmd
 from .streams import dump_file
 
 
+def _auto_int(value: str) -> int:
+    """Parse a decimal or ``0x``-prefixed integer."""
+    return int(value, 0)
+
+
 def _add_input_args(sub: ArgumentParser) -> None:
     """Add --format and --section-name to a subcommand parser."""
     _ = sub.add_argument(
@@ -141,6 +146,28 @@ def build_parser() -> ArgumentParser:
         default=".emtrace",
         type=str,
         help="Specify which section of the elf file to read the format information from.",
+    )
+    _ = run_parser.add_argument(
+        "--load-offset",
+        type=_auto_int,
+        default=None,
+        metavar="N",
+        help=(
+            "Runtime ASLR slide of the traced image. Needed for MGIC records "
+            "with absolute pointers when the image is position-independent. "
+            "For non-PIE executables it defaults to 0."
+        ),
+    )
+    _ = run_parser.add_argument(
+        "--section-address",
+        type=_auto_int,
+        default=None,
+        metavar="N",
+        help=(
+            "Link-time virtual address of the section's first byte. Usually "
+            "read from the executable or JSON export; needed for raw section "
+            "bytes with absolute pointers."
+        ),
     )
     _ = run_parser.add_argument(
         "--with-src-loc",

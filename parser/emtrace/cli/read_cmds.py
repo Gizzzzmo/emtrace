@@ -10,6 +10,7 @@ from typing import Any
 
 from ..section import export, inspector, loading
 from ..section.inspector import SectionSummary
+from ..section.records import PTR_ENCODING_NAMES
 from .output import debug_trace, print_issue
 
 
@@ -31,10 +32,12 @@ def _print_section_summary(summary: SectionSummary, indent: str = "  ") -> None:
         print(f"{indent}endianness:       {sorted(summary.byteorders)}")
     if summary.mgic is not None:
         m = summary.mgic
+        encoding = PTR_ENCODING_NAMES.get(m.ptr_encoding_id, "unknown")
         print(
             f"{indent}mgic:             version {m.version[0]}.{m.version[1]}, "
             f"size_t width {m.size_t_size} ({m.byteorder}), ptr width {m.ptr_size}, "
-            f"alignment power {m.alignment_power}, encoding id {m.encoding_id}"
+            f"alignment power {m.alignment_power}, encoding id {m.encoding_id}, "
+            f"pointer encoding {m.ptr_encoding_id} ({encoding})"
         )
     else:
         print(f"{indent}mgic:             none")
@@ -45,7 +48,7 @@ def _print_section_summary(summary: SectionSummary, indent: str = "  ") -> None:
         )
 
 
-def _load(args: Any) -> bytes | None:
+def _load(args: Any) -> loading.LoadedSection | None:
     """Load the section bytes for *args*, printing issues on failure."""
     path = Path(args.input).resolve()
     loaded = loading.load_section(path, args.format, args.section_name)
@@ -55,14 +58,15 @@ def _load(args: Any) -> bytes | None:
         for issue in loaded.errors:
             print_issue(issue)
         return None
-    return loaded.data
+    return loaded
 
 
 def cmd_check(args: Any) -> int:
     """Check that an emtrace section conforms to the trace format spec."""
-    data = _load(args)
-    if data is None:
+    loaded = _load(args)
+    if loaded is None or loaded.data is None:
         return 1
+    data = loaded.data
 
     report = inspector.check_section(
         data,
@@ -94,14 +98,19 @@ def cmd_check(args: Any) -> int:
 
 def cmd_export(args: Any) -> int:
     """Export all trace-point metadata from an emtrace section as JSON."""
-    data = _load(args)
-    if data is None:
+    loaded = _load(args)
+    if loaded is None or loaded.data is None:
         return 1
 
-    report = export.export_section(data, debug_trace=debug_trace(args.debug_script))
+    report = export.export_section(
+        loaded.data,
+        section_address=loaded.section_address,
+        position_independent=loaded.position_independent,
+        debug_trace=debug_trace(args.debug_script),
+    )
     if not report.ok:
         for issue in report.errors:
-            print_issue(issue, data)
+            print_issue(issue, loaded.data)
         return 1
 
     assert report.output is not None

@@ -97,6 +97,21 @@ def test_run_check_available() -> None:
     assert run_cmd.cmd_run(SimpleNamespace(check_available=True)) == 0
 
 
+def test_run_parser_accepts_pointer_address_options() -> None:
+    args = build_parser().parse_args(
+        [
+            "run",
+            "prog",
+            "--load-offset",
+            "0x1000",
+            "--section-address",
+            "4194304",
+        ]
+    )
+    assert args.load_offset == 0x1000
+    assert args.section_address == 4_194_304
+
+
 def test_check_exe_format_requires_lief(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

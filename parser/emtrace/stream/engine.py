@@ -30,18 +30,34 @@ from ..errors import Issue, Report
 from ..exe._lief import find_section_bytes, parse_binary
 from ..hexdump import context_hexdump
 from ..section.export import load_export
-from ..section.loading import TraceInfoFormat, load_format_info
+from ..section.loading import FormatInfoResult, TraceInfoFormat, load_format_info
 from ..section.records import (
+    PTR_ENCODING_ABSOLUTE,
+    PTR_ENCODING_CALIBRATED,
+    PTR_ENCODING_MGIC_DELTA,
     MgicRecord,
     ParsedRecord,
     TraceRecord,
     find_mgic,
     parse_record,
 )
-from .cobs import cobs_get_frame
 from .decoding import DecodedArgs, TypeRegistry, default_registry
 from .formatters import FORMATTERS
-from .framing import ByteReader, FramedEvent, dump_byte_tree, frame_args
+from .framing import (
+    CobsFrameReader,
+    FramedEvent,
+    FrameReader,
+    RawFrameReader,
+    dump_byte_tree,
+    frame_args,
+)
+from .pointers import (
+    MgicDeltaPointerDecoder,
+    PointerDecodeError,
+    PointerDecoder,
+    ShiftedPointerDecoder,
+    calibrate_pointer_decoder,
+)
 
 __all__ = ["IssueSink", "RunReport", "default_ostream", "emtrace"]
 
@@ -98,15 +114,13 @@ class DecodeError(enum.Enum):
 
 
 class TraceInfo:
-    """The MGIC record plus on-demand access to the trace records in the given `section`"""
+    """On-demand access to the trace records in a section or JSON export."""
 
     def __init__(
         self,
-        mgic: MgicRecord,
         section: bytes | None,
         records: dict[int, TraceRecord] | None = None,
     ) -> None:
-        self.mgic: MgicRecord = mgic
         self._section: bytes | None = section
         self._exported: dict[int, TraceRecord] | None = records
         self._parsed: dict[int, ParsedRecord] = {}
@@ -144,9 +158,34 @@ class TraceInfo:
 
         return parsed.value
 
+
+def _mgic_issues(mgic: MgicRecord) -> list[Issue]:
+    """Problems with MGIC metadata that prevent decoding a stream."""
+    issues: list[Issue] = []
+    valid_encodings = (
+        (PTR_ENCODING_ABSOLUTE, PTR_ENCODING_MGIC_DELTA)
+        if mgic.version[0] >= 2
+        else (PTR_ENCODING_CALIBRATED,)
+    )
+    if mgic.ptr_encoding_id not in valid_encodings:
+        issues.append(Issue.error(f"Unknown pointer encoding: {mgic.ptr_encoding_id}"))
+    elif mgic.ptr_size == 0 and mgic.ptr_encoding_id != PTR_ENCODING_MGIC_DELTA:
+        issues.append(Issue.error("MGIC record: sizeof(emt_ptr_t) is 0."))
+    if mgic.encoding_id not in (0, 1, 2):
+        issues.append(Issue.error(f"Unknown encoding: {mgic.encoding_id}"))
+    return issues
+
+
+@dataclass
+class LoadedTrace:
+    """The MGIC record plus the trace records it points into."""
+
+    mgic: MgicRecord
+    trces: TraceInfo
+
     @staticmethod
-    def from_bytes(payload: bytes) -> TraceInfo | list[Issue]:
-        """Load trace"""
+    def from_bytes(payload: bytes) -> LoadedTrace | list[Issue]:
+        """Load trace from section bytes."""
         issues: list[Issue] = []
         section = bytes(payload)
         parsed = find_mgic(section)
@@ -163,20 +202,15 @@ class TraceInfo:
             return issues
 
         mgic, records = parsed.value, None
-
-        if mgic.ptr_size == 0:
-            issues.append(Issue.error("MGIC record: sizeof(emt_ptr_t) is 0."))
+        issues.extend(_mgic_issues(mgic))
+        if issues:
             return issues
 
-        if mgic.encoding_id not in (0, 1, 2):
-            issues.append(Issue.error(f"Unknown encoding: {mgic.encoding_id}"))
-            return issues
-
-        return TraceInfo(mgic, section, records)
+        return LoadedTrace(mgic, TraceInfo(section, records))
 
     @staticmethod
-    def from_dict(payload: dict[str, Any]) -> TraceInfo | list[Issue]:
-        """Load trace"""
+    def from_dict(payload: dict[str, Any]) -> LoadedTrace | list[Issue]:
+        """Load trace from a JSON export."""
         issues: list[Issue] = []
         loaded = load_export(payload)
         issues.extend(loaded.errors)
@@ -184,16 +218,11 @@ class TraceInfo:
         if loaded.mgic is None:
             return issues
         mgic, section, records = loaded.mgic, None, loaded.records
-
-        if mgic.ptr_size == 0:
-            issues.append(Issue.error("MGIC record: sizeof(emt_ptr_t) is 0."))
+        issues.extend(_mgic_issues(mgic))
+        if issues:
             return issues
 
-        if mgic.encoding_id not in (0, 1, 2):
-            issues.append(Issue.error(f"Unknown encoding: {mgic.encoding_id}"))
-            return issues
-
-        return TraceInfo(mgic, section, records)
+        return LoadedTrace(mgic, TraceInfo(section, records))
 
 
 class _Output:
@@ -282,130 +311,220 @@ class _Issues:
             )
 
 
+def _resolve_section_base(
+    mgic: MgicRecord,
+    loaded: FormatInfoResult,
+    load_offset: int | None,
+    section_address: int | None,
+) -> tuple[int | None, Issue | None]:
+    """Resolve the runtime address of section offset 0 for absolute pointers."""
+    address = section_address if section_address is not None else loaded.section_address
+    if address is None:
+        return None, Issue.error(
+            "The MGIC record uses absolute record pointers, but the section's "
+            "link-time address is unknown; pass section_address "
+            "(--section-address)."
+        )
+
+    if load_offset is None:
+        if loaded.position_independent is False:
+            load_offset = 0
+        elif loaded.position_independent is True:
+            return None, Issue.error(
+                "The MGIC record uses absolute record pointers and the image is "
+                "position-independent; pass load_offset (--load-offset), the "
+                "runtime ASLR slide."
+            )
+        else:
+            return None, Issue.error(
+                "The MGIC record uses absolute record pointers and it cannot be "
+                "verified that the image is not position-independent; pass "
+                "load_offset (--load-offset) explicitly."
+            )
+
+    base = address + load_offset
+    step = 1 << mgic.alignment_power
+    if base % step != 0:
+        return None, Issue.error(
+            f"The runtime section base {base:#x} is not aligned to "
+            f"2^{mgic.alignment_power} ({step:#x}); absolute record pointers "
+            f"cannot be decoded losslessly."
+        )
+    return base, None
+
+
+def _prepare_pointers(
+    reader: FrameReader,
+    mgic: MgicRecord,
+    loaded: FormatInfoResult,
+    load_offset: int | None,
+    section_address: int | None,
+    trace: Callable[..., None],
+) -> tuple[PointerDecoder | None, bytes, Issue | None]:
+    """Build the pointer decoder for *mgic* and consume any setup frame."""
+    if mgic.ptr_encoding_id == PTR_ENCODING_CALIBRATED:
+        return _read_mgic_pointer(reader, mgic, trace)
+
+    if mgic.ptr_encoding_id == PTR_ENCODING_MGIC_DELTA:
+        return (
+            MgicDeltaPointerDecoder(mgic.record_start, 1 << mgic.alignment_power),
+            b"",
+            None,
+        )
+
+    if mgic.ptr_encoding_id == PTR_ENCODING_ABSOLUTE:
+        base, issue = _resolve_section_base(mgic, loaded, load_offset, section_address)
+        if issue is not None:
+            return None, b"", issue
+        assert base is not None
+        return ShiftedPointerDecoder.absolute(mgic, base), b"", None
+
+    return (
+        None,
+        b"",
+        Issue.error(
+            f"Unknown pointer encoding id {mgic.ptr_encoding_id} in the MGIC record."
+        ),
+    )
+
+
+def _read_mgic_pointer(
+    reader: FrameReader,
+    mgic: MgicRecord,
+    trace: Callable[..., None],
+) -> tuple[PointerDecoder | None, bytes, Issue | None]:
+    """Advance past the MGIC-pointer frame and return a calibrated decoder."""
+    passed_through, status = reader.next_frame()
+    if isinstance(status, Issue):
+        return None, passed_through, status
+    if not status:
+        return (
+            None,
+            passed_through,
+            Issue.error("Stream ended before the address of the MGIC record was read."),
+        )
+    if reader.bounded:
+        trace(f"COBS frame: {reader.buffer.hex(' ')}")
+
+    pointers = calibrate_pointer_decoder(reader, mgic)
+    if pointers is None:
+        return (
+            None,
+            passed_through,
+            Issue.error(
+                f"Stream ended in the middle of the address of the MGIC record "
+                f"(got {reader.buffer.hex(' ')})."
+            ),
+        )
+    return pointers, passed_through, None
+
+
 def decode_to_events(
-    istream: Callable[[int], bytes],
+    reader: FrameReader,
+    pointers: PointerDecoder,
     trace_info: TraceInfo,
     report: RunReport | None,
     issue_sink: IssueSink | None = None,
     trace: Callable[..., None] = lambda *args: None,
 ) -> Generator[bytes | tuple[int, FramedEvent, TraceRecord]]:
     """
-    Returns an iterator over all the events in the given `istream`.
+    Returns an iterator over all the events read by the given `reader`.
     An event is either a sequence of passed-through bytes,
     or a tuple consisting of the event's 1-based index, a `FramedEvent`,
     and the associated `TraceRecord`, from which it was generated.
     Issues found while decoding are dumped into the `issue_sink`.
+
+    The reader must already be positioned at the first event, and *pointers*
+    must be configured for the stream.
     """
 
     if report is None:
         report = RunReport()
 
     issues = _Issues(report, issue_sink)
-    mgic = trace_info.mgic
 
-    trace(
-        f"MGIC: version={mgic.version[0]}.{mgic.version[1]} ptr_size={mgic.ptr_size} "
-        f"alignment_power={mgic.alignment_power} encoding_id={mgic.encoding_id} "
-        f"record_start={mgic.record_start:#x}"
-    )
+    def advance(skip: bool) -> tuple[bytes, bool]:
+        """Move to the next frame and report problems with it."""
+        passed_through, status = reader.next_frame(skip_remaining=skip)
+        if isinstance(status, Issue):
+            # A bounded reader failed on the next frame. An unbounded reader
+            # reports that it cannot resynchronize after a broken frame, which
+            # is expected: the error that made us skip was already reported.
+            if reader.bounded:
+                issues.emit(status)
+            else:
+                trace(f"Frame reader: {status.describe()}")
+            return passed_through, False
+        if status and reader.bounded:
+            trace(f"COBS frame: {reader.buffer.hex(' ')}")
+        return passed_through, status
 
-    cobs = mgic.encoding_id != 0
-    passthrough = mgic.encoding_id == 2
-    istream = _read_fully(istream)
-    ptr_size = mgic.ptr_size
-    scale = 2**mgic.alignment_power
-
-    def next_reader() -> tuple[ByteReader | None, bytes]:
-        """A reader over the next event, or None at the end of the stream plus passed-through bytes"""
-        if not cobs:
-            reader = ByteReader(istream)
-            return (reader if reader.ensure(1) else None), b""
-        frame, passed_through, error = cobs_get_frame(istream, passthrough)
-        if error is not None:
-            issues.fail(f"COBS error: {error}. decoded frame until error: {frame}")
-            return None, passed_through
-        if len(frame) == 0:
-            return None, passed_through
-        trace(f"COBS frame: {frame.hex(' ')}")
-
-        return ByteReader(frame), passed_through
-
-    first, passed_through = next_reader()
+    passed_through, ok = advance(False)
     if len(passed_through) != 0:
         yield passed_through
-
-    if first is None:
-        issues.fail("Stream ended before the address of the MGIC record was read.")
+    if not ok:
+        trace("End of stream reached")
         issues.finish()
         return
-
-    magic_bytes = first.take(ptr_size)
-    if magic_bytes is None:
-        issues.fail(
-            f"Stream ended in the middle of the address of the MGIC record "
-            f"(got {first.buffer.hex(' ')})."
-        )
-        issues.finish()
-        return
-    aslr_offset = mgic.record_start - int.from_bytes(magic_bytes, "little") * scale
 
     event_index = 0
     while True:
-        reader, passed_through = next_reader()
+        event_index += 1
+        where = f"event {event_index}"
+        skip = False
+
+        try:
+            section_offset = pointers.read(reader)
+        except PointerDecodeError as error:
+            issues.emit(Issue.error(f"{where}: invalid record pointer: {error}"))
+            skip = True
+        else:
+            if section_offset is None:
+                issues.emit(
+                    Issue.error(
+                        f"{where}: stream ended in the middle of a record pointer "
+                        f"(got {reader.buffer.hex(' ')})."
+                    )
+                )
+                skip = True
+            else:
+                record = trace_info.lookup(section_offset)
+                if isinstance(record, list):
+                    for issue in record:
+                        issues.emit(
+                            Issue.error(
+                                f"{where}: cannot decode the trace at section offset "
+                                f"{section_offset:#x}: {issue.describe()}"
+                            ),
+                            dedup_key=f"{section_offset}:{issue.describe()}",
+                        )
+                    skip = True
+                else:
+                    event = frame_args(record, reader)
+
+                    if event.error is not None:
+                        issues.emit(_framing_issue(where, record, event))
+                        skip = True
+                    else:
+                        if reader.bounded and reader.remaining:
+                            leftover = bytes(reader.buffer[reader.pos :])
+                            issues.emit(
+                                Issue.error(
+                                    f"{where}: {len(leftover)} leftover byte(s) in the COBS frame "
+                                    f"after decoding {_describe_record(record)}: "
+                                    f"{leftover.hex(' ')}"
+                                ),
+                                dedup_key=f"leftover:{record.record_start}",
+                            )
+                        yield (event_index, event, record)
+
+        passed_through, ok = advance(skip)
         if len(passed_through) != 0:
             yield passed_through
-
-        if reader is None:
+        if not ok:
             trace("End of stream reached")
             issues.finish()
             return
-
-        event_index += 1
-        where = f"event {event_index}"
-
-        pointer = reader.take(ptr_size)
-        if pointer is None:
-            issues.emit(
-                Issue.error(
-                    f"{where}: stream ended in the middle of a record pointer "
-                    f"(got {reader.buffer.hex(' ')})."
-                )
-            )
-            if cobs:
-                continue
-            issues.finish()
-            return
-
-        section_offset = int.from_bytes(pointer, "little") * scale + aslr_offset
-
-        record = trace_info.lookup(section_offset)
-        if isinstance(record, list):
-            for issue in record:
-                issues.emit(
-                    Issue.error(
-                        f"{where}: cannot decode the trace at section offset "
-                        f"{section_offset:#x}: {issue.describe()}"
-                    ),
-                    dedup_key=f"{section_offset}:{issue.describe()}",
-                )
-            if cobs:
-                continue
-            issues.finish()
-            return
-
-        event = frame_args(record, reader)
-
-        if event.error is None and cobs and reader.remaining:
-            leftover = bytes(reader.buffer[reader.pos :])
-            issues.emit(
-                Issue.error(
-                    f"{where}: {len(leftover)} leftover byte(s) in the COBS frame after "
-                    f"decoding {_describe_record(record)}: {leftover.hex(' ')}"
-                ),
-                dedup_key=f"leftover:{record.record_start}",
-            )
-
-        yield (event_index, event, record)
 
 
 def emtrace(
@@ -420,6 +539,8 @@ def emtrace(
     test_section_name: str | None = None,
     trace_sink: Callable[[str], Any] | None = None,
     *,
+    load_offset: int | None = None,
+    section_address: int | None = None,
     registry: TypeRegistry | None = None,
     drop_undecodable: bool = False,
     issue_sink: IssueSink | None = None,
@@ -433,6 +554,12 @@ def emtrace(
     of those values, or skipped entirely when *drop_undecodable* is set.
     *issue_sink* receives every issue as soon as it occurs (repetitions of an
     issue are collapsed).
+
+    *load_offset* is the runtime ASLR slide of the traced image. It is only
+    needed for MGIC records that use absolute pointers; when omitted, it
+    defaults to 0 for non-PIE executables and is required otherwise.
+    *section_address* overrides the section's link-time virtual address, which
+    is otherwise read from the executable or JSON export.
     """
     report = RunReport()
     issues = _Issues(report, issue_sink)
@@ -461,7 +588,8 @@ def emtrace(
 
     trace(
         f"Main args: {trace_info_file=} {section_name=} {with_src_loc=} "
-        f"{src_hyperlinks=} {test_section_name=} {drop_undecodable=}"
+        f"{src_hyperlinks=} {test_section_name=} {drop_undecodable=} "
+        f"{load_offset=} {section_address=}"
     )
 
     loaded = load_format_info(trace_info_file, file_format, section_name)
@@ -493,15 +621,43 @@ def emtrace(
 
     output = _Output(ostream, with_src_loc)
     if isinstance(loaded.payload, dict):
-        trace_info = TraceInfo.from_dict(loaded.payload)
+        loaded_trace = LoadedTrace.from_dict(loaded.payload)
     else:
-        trace_info = TraceInfo.from_bytes(loaded.payload)
+        loaded_trace = LoadedTrace.from_bytes(loaded.payload)
 
-    if isinstance(trace_info, list):
-        issues.extend(trace_info)
+    if isinstance(loaded_trace, list):
+        issues.extend(loaded_trace)
         return report
 
-    event_iterator = decode_to_events(istream, trace_info, report, issue_sink, trace)
+    mgic = loaded_trace.mgic
+    trace_info = loaded_trace.trces
+    trace(
+        f"MGIC: version={mgic.version[0]}.{mgic.version[1]} ptr_size={mgic.ptr_size} "
+        f"alignment_power={mgic.alignment_power} encoding_id={mgic.encoding_id} "
+        f"ptr_encoding_id={mgic.ptr_encoding_id} "
+        f"record_start={mgic.record_start:#x}"
+    )
+
+    read = _read_fully(istream)
+    encoding = mgic.encoding_id
+    reader: FrameReader = (
+        CobsFrameReader(read, encoding == 2) if encoding else RawFrameReader(read)
+    )
+
+    pointers, passed_through, issue = _prepare_pointers(
+        reader, mgic, loaded, load_offset, section_address, trace
+    )
+    if len(passed_through) != 0:
+        _ = ostream(passed_through)
+    if issue is not None:
+        issues.emit(issue)
+        issues.finish()
+        return report
+    assert pointers is not None
+
+    event_iterator = decode_to_events(
+        reader, pointers, trace_info, report, issue_sink, trace
+    )
 
     for item in event_iterator:
         if isinstance(item, bytes):
@@ -517,7 +673,7 @@ def emtrace(
         where = f"event {event_index}"
         if event.error is not None:
             issues.emit(_framing_issue(where, record, event))
-            if trace_info.mgic.encoding_id:
+            if reader.bounded:
                 continue
             break
 

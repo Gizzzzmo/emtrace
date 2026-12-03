@@ -83,9 +83,8 @@ carry their own versions.
   version higher than the one they know may attempt to decode the record with
   the rules of the known minor version.
 
-The descriptions in this document are for versions 1.0 for `MGIC` and 3.0 for
-`TRCE`. For older versions of particular record types, see older versions of
-this document.
+The descriptions in this document are for versions 2.0 for `MGIC` and 3.0 for
+`TRCE`.
 
 ## Record Types
 
@@ -119,18 +118,31 @@ In hexadecimal the magic string is:
 It must lie at the beginning of the magic record's payload.
 
 The metadata is structured as follows: Immediately after the magic string there
-are three more single-byte integers:
+are four more single-byte integers:
 
 - The first describes how many bytes make up an `emt_ptr_t`, does not need to be
-  a power of 2.
+  a power of 2. It is ignored by the *MGIC-delta* pointer encoding, which has no
+  fixed width.
 - The second contains the `EMT_ALIGNMENT_POWER`. All output `emt_ptr_t` will
   need to be multiplied by `2^EMT_ALIGNMENT_POWER` to get the actual pointer
   value.
-- The third is an encoding id, currently one of:
+- The third is a *stream encoding* id, currently one of:
   - `0`: trace stream consists of raw binary data.
   - `1`: trace stream consists of COBS-packets.
   - `2`: trace stream consists of COBS-packets interleaved with raw binary
     *passthrough* data.
+- The fourth is a *pointer encoding* id:
+  - `1`: *absolute* — each pointer is the runtime address of its `TRCE` record,
+    right-shifted by `EMT_ALIGNMENT_POWER`, with no initialization value.
+  - `2`: *MGIC-delta* — each pointer is a zigzag LEB128 varint holding the
+    difference between the runtime address of its `TRCE` record and the runtime
+    address of the `MGIC` record, right-shifted by `EMT_ALIGNMENT_POWER`.
+
+The value `0` is reserved and invalid. The absolute encoding cannot recover the
+ASLR slide from the stream. A parser therefore needs the runtime address of
+section offset 0: from the executable's section metadata when the image is not
+position-independent, or from an explicit load offset / section address
+otherwise.
 
 ### Alignment
 
@@ -257,33 +269,40 @@ width and endianness, as described above.
 
 #### Runtime stream format
 
-At runtime, each time a trace is emitted it writes:
+At runtime, each time a trace is emitted it writes a record pointer followed by
+its arguments. The pointer representation depends on the `MGIC` record's pointer
+encoding:
 
-1. A little-endian encoded `emt_ptr_t` (with the width given in the `MGIC`
-   record) containing the address of the corresponding `TRCE` record,
-   right-shifted by `EMT_ALIGNMENT_POWER` bits. The parser recovers the section
-   offset by computing `address × 2^EMT_ALIGNMENT_POWER + aslr_offset`, where
-   `aslr_offset` is the difference between the section offset of the `MGIC`
-   record and the runtime address of `MGIC` reported in the initialization step
-   (which is encoded the same way). For this to be lossless, every record's
-   runtime address must be smaller than
-   `2^(num_bits(emt_ptr_t) + EMT_ALIGNMENT_POWER)`; records at or above this
-   bound lose bits when shifted and can no longer be distinguished from other
-   records.
-2. For each argument, the bytes of the argument value, as described by its type
-   (see above):
-   - For `EMT_FLAG_STATIC` leaves: exactly `size` bytes.
-   - For `EMT_FLAG_STATIC` composites: the concatenation of `size` elements,
-     where each element is the concatenation of the values of all children (i.e.
-     `size` is an element count, not a byte count).
-   - For `EMT_FLAG_NULL_TERMINATED` values: the content (bytes, or elements),
-     followed by the terminator, which is the number of consecutive null bytes
-     given by the type's `size` field.
-   - For `EMT_FLAG_LENGTH_PREFIXED` values: a count, serialized as an LEB128
-     varint, followed by that many bytes (leaves), or the concatenation of that
-     many elements (composites).
-   - followed by exactly `padding` bytes, which are discarded for decoding
-     purposes.
+- *Absolute*: Every event starts with the event record's runtime address,
+  right-shifted by `EMT_ALIGNMENT_POWER` and stored in a little-endian
+  `emt_ptr_t`.
+- *MGIC-delta*: Every event starts with an unsigned LEB128 varint containing the
+  zigzag-encoded value
+  `(runtime_address(event_record) - runtime_address(MGIC)) / 2^EMT_ALIGNMENT_POWER`.
+  The difference is exact because all records are aligned. The parser recovers
+  the section offset by adding `delta × 2^EMT_ALIGNMENT_POWER` to the section
+  offset of the `MGIC` record. There is no fixed pointer width and no address
+  bound.
+
+Zigzag encoding maps a signed integer `n` to `(n << 1)` for `n >= 0`, and to
+`(-n << 1) - 1` for `n < 0`. The result is then written as an unsigned LEB128
+varint (seven bits per byte, least-significant group first, high bit set when
+another byte follows).
+
+After the record pointer, each event writes:
+
+- For `EMT_FLAG_STATIC` leaves: exactly `size` bytes.
+- For `EMT_FLAG_STATIC` composites: the concatenation of `size` elements, where
+  each element is the concatenation of the values of all children (i.e. `size`
+  is an element count, not a byte count).
+- For `EMT_FLAG_NULL_TERMINATED` values: the content (bytes, or elements),
+  followed by the terminator, which is the number of consecutive null bytes
+  given by the type's `size` field.
+- For `EMT_FLAG_LENGTH_PREFIXED` values: a count, serialized as an LEB128
+  varint, followed by that many bytes (leaves), or the concatenation of that
+  many elements (composites).
+- followed by exactly `padding` bytes, which are discarded for decoding
+  purposes.
 
 Argument values in the stream are stored with the endianness of the `TRCE`
 record they belong to.

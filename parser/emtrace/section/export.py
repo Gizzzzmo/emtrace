@@ -32,14 +32,22 @@ class LoadedExport(Report):
 
     mgic: MgicRecord | None = None
     records: dict[int, TraceRecord] = field(default_factory=dict)
+    section_address: int | None = None
+    position_independent: bool | None = None
 
 
 def export_section(
-    data: bytes, *, debug_trace: Callable[[str], None] | None = None
+    data: bytes,
+    *,
+    section_address: int | None = None,
+    position_independent: bool | None = None,
+    debug_trace: Callable[[str], None] | None = None,
 ) -> ExportReport:
     """Export all trace-point metadata from section bytes (Tier 2).
 
-    Records with errors are skipped with a warning.
+    Records with errors are skipped with a warning. *section_address* and
+    *position_independent* describe the source image, when known; they are
+    needed to decode absolute pointers from the export.
     """
     report = ExportReport()
     data = bytes(data)
@@ -74,6 +82,8 @@ def export_section(
     report.output = {
         "emtrace_version": __version__,
         "commit": build_commit(),
+        "section_address": section_address,
+        "position_independent": position_independent,
         "mgic": mgic.value.to_dict(),
         "trace_points": {
             str(offset): record.to_dict() for offset, record in traces.items()
@@ -104,6 +114,12 @@ def load_export(document: dict[str, Any]) -> LoadedExport:
             int(offset): TraceRecord.from_dict(record, int(offset))
             for offset, record in document["trace_points"].items()
         }
+        address = document.get("section_address")
+        if isinstance(address, int) and not isinstance(address, bool):
+            result.section_address = address
+        pie = document.get("position_independent")
+        if isinstance(pie, bool):
+            result.position_independent = pie
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as e:
         result.mgic = None
         result.records = {}
