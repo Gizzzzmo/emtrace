@@ -12,7 +12,9 @@
 EMTRACE_MAGIC_COBS_PASSTHROUGH(3);
 
 static int run(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
 
     EMTRACE("Hello, World from emtrace!\n");
     printf("Hello, World from printf!\n");

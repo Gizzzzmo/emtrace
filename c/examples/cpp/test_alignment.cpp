@@ -4,14 +4,15 @@
 #include <string>
 #include <vector>
 
-// By default records are aligned to 256 bytes, which allows pointers to them to be shifted by 8
-// bits before they are written to the stream. Using a bigger shift saves more space in the output
-// per record, but also requires a bigger alignment of the records.
+// By default records are aligned to 256 bytes. Using a bigger alignment saves more space in the
+// output per record for the absolute pointer encoding, and keeps the shifted delta exact for the
+// default MGIC-delta pointer encoding.
 //
-// The shift is part of the sink given to MTRACE_MAGIC (emt::ChangePtr<ptr_width, shift, inner>),
-// the alignment of each record is set with emt::opt_align. Here the pointers are written with a
-// shift of 10 bits, so every record needs to be aligned to at least 1024 bytes. Bigger alignments
-// are fine, too.
+// The shift is part of the sink given to MTRACE_MAGIC (emt::ChangePtr<ptr_width, shift, inner>).
+// ChangePtr defaults to MGIC-delta pointers; ptr_width is only used for absolute pointers. Every
+// record needs to be aligned to at least 2^shift bytes. Here the pointers are written with a shift
+// of 10 bits, so every record needs to be aligned to at least 1024 bytes. Bigger alignments are
+// fine, too.
 
 EXPECT_OUTPUT(
     "no arguments\n"
@@ -28,9 +29,12 @@ MTRACE_MAGIC(CPP_TEST_SINK_ALIGNED(test_ptr_width, test_alignment_power));
 
 static_assert(emt::impl::SinkImplType::alignment_power == test_alignment_power);
 static_assert(emt::impl::SinkImplType::ptr_width == test_ptr_width);
+static_assert(emt::impl::SinkImplType::ptr_encoding_id == EMT_DEFAULT_PTR_ENCODING);
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     constexpr std::size_t alignment = std::size_t{1} << test_alignment_power;
 

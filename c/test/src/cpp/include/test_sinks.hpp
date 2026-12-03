@@ -34,6 +34,7 @@ struct emt::Sink<cxxtest::RecordingSink&> {
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
     static constexpr emt_size_t ptr_width = emt::default_ptr_width;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
+    static constexpr unsigned char ptr_encoding_id = EMT_PTR_ENCODING_ABSOLUTE;
 
     Sink(cxxtest::RecordingSink& recording, const void* /*record*/, emt_size_t /*total_size*/)
         : recording(recording) {}

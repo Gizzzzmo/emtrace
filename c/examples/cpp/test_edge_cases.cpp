@@ -19,7 +19,9 @@ using std::uint32_t;
 using std::uint8_t;
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("Edge cases:");
 

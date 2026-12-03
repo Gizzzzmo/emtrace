@@ -408,17 +408,20 @@ static inline void emt_serialize_varint(
  * @encoding        Promise of how the serialized traces will be encoded. Either EMT_ENCODING_NONE,
  *                  EMT_ENCODING_COBS, or EMT_ENCODING_COBS_PASSTHROUGH.
  *
- * @emt_ptr_len     Promise of how many bytes all pointers to format-info will have in the
- *                  serialized traces.
+ * @emt_ptr_len     Promise of how many bytes all absolute pointers to format-info will have in the
+ *                  serialized traces. Ignored by the MGIC-delta pointer encoding.
  *
  * @alignment_power Promise of how much all pointers to format-info will be right shifted before
  *                  being serialized.
+ *
+ * @ptr_encoding    Promise of how record pointers are encoded. Either EMT_PTR_ENCODING_ABSOLUTE
+ *                  or EMT_PTR_ENCODING_MGIC_DELTA.
  *
  * NOTE: all arguments are "promises" because by creating the MGIC record none of the described
  * properties are ensured. They are merely signals to the parser, so it knows how to decode the
  * stream. You must make sure independently that all runtime-emitted traces uphold these promises.
  */
-#define EMT_MAGIC(encoding, emt_ptr_len, alignment_power)                                          \
+#define EMT_MAGIC(encoding, emt_ptr_len, alignment_power, ptr_encoding)                           \
     {                                                                                              \
         {                                                                                          \
             'E',                                                                                   \
@@ -474,6 +477,7 @@ static inline void emt_serialize_varint(
             (unsigned char) (emt_ptr_len),                                                         \
             alignment_power,                                                                       \
             (unsigned char) (encoding),                                                            \
+            (unsigned char) (ptr_encoding),                                                        \
         },                                                                                         \
     }
 
@@ -532,7 +536,7 @@ static inline void emt_serialize_varint(
     emt_cobs_finalize(&state, emt_out_file_wrapper, file);                                         \
     EMT_FUNLOCK_FILE(x, y, file)
 
-#define EMT_FILE_COBS_PASSTHROUGH(attrs, emt_ptr_len, alignment_power, fp)                         \
+#define EMT_FILE_COBS_PASSTHROUGH(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)           \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
     static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
@@ -549,11 +553,10 @@ static inline void emt_serialize_varint(
         void* extra_arg                                                                            \
     ) {                                                                                            \
         (void) extra_arg;                                                                          \
-        emt_ptr_t serialized_ptr = ((emt_ptr_t) ptr >> (alignment_power));                         \
-        for (emt_size_t i = 0; i < sizeof(emt_ptr_bytes); i++) {                                   \
-            emt_ptr_bytes[i] = (unsigned char) (serialized_ptr >> (i * 8));                        \
-        }                                                                                          \
-        out(emt_ptr_bytes, sizeof(emt_ptr_bytes), extra_arg);                                      \
+        emt_out_pointer(                                                                           \
+            ptr, &g_emt_default_magic, sizeof(emt_ptr_bytes), alignment_power,                     \
+            g_emt_default_magic.meta[35], out, extra_arg                                           \
+        );                                                                                         \
     }                                                                                              \
     void emt_default_out(const void* data, emt_size_t total_size, void* extra_arg) {               \
         (void) extra_arg; /* unused */                                                             \
@@ -566,9 +569,11 @@ static inline void emt_serialize_varint(
         emt_record_in_flight = 0;                                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic =                                                        \
-        EMT_MAGIC(EMT_ENCODING_COBS_PASSTHROUGH, sizeof(emt_ptr_bytes), alignment_power)
+        EMT_MAGIC(                                                                                 \
+            EMT_ENCODING_COBS_PASSTHROUGH, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding     \
+        )
 
-#define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, fp)                                     \
+#define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                       \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
     static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
@@ -584,11 +589,10 @@ static inline void emt_serialize_varint(
         void* extra_arg                                                                            \
     ) {                                                                                            \
         (void) extra_arg;                                                                          \
-        emt_ptr_t serialized_ptr = ((emt_ptr_t) ptr >> (alignment_power));                         \
-        for (emt_size_t i = 0; i < sizeof(emt_ptr_bytes); i++) {                                   \
-            emt_ptr_bytes[i] = (unsigned char) (serialized_ptr >> (i * 8));                        \
-        }                                                                                          \
-        out(emt_ptr_bytes, sizeof(emt_ptr_bytes), extra_arg);                                      \
+        emt_out_pointer(                                                                           \
+            ptr, &g_emt_default_magic, sizeof(emt_ptr_bytes), alignment_power,                     \
+            g_emt_default_magic.meta[35], out, extra_arg                                           \
+        );                                                                                         \
     }                                                                                              \
     void emt_default_out(const void* data, emt_size_t total_size, void* extra_arg) {               \
         (void) extra_arg; /* unused */                                                             \
@@ -601,9 +605,9 @@ static inline void emt_serialize_varint(
         emt_record_in_flight = 0;                                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic =                                                        \
-        EMT_MAGIC(EMT_ENCODING_COBS, sizeof(emt_ptr_bytes), alignment_power)
+        EMT_MAGIC(EMT_ENCODING_COBS, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding)
 
-#define EMT_FILE(attrs, emt_ptr_len, alignment_power, fp)                                          \
+#define EMT_FILE(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                            \
     static int emt_record_in_flight;                                                               \
     static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
@@ -619,11 +623,10 @@ static inline void emt_serialize_varint(
         void* extra_arg                                                                            \
     ) {                                                                                            \
         (void) extra_arg;                                                                          \
-        emt_ptr_t serialized_ptr = ((emt_ptr_t) ptr >> (alignment_power));                         \
-        for (emt_size_t i = 0; i < sizeof(emt_ptr_bytes); i++) {                                   \
-            emt_ptr_bytes[i] = (unsigned char) (serialized_ptr >> (i * 8));                        \
-        }                                                                                          \
-        out(emt_ptr_bytes, sizeof(emt_ptr_bytes), extra_arg);                                      \
+        emt_out_pointer(                                                                           \
+            ptr, &g_emt_default_magic, sizeof(emt_ptr_bytes), alignment_power,                     \
+            g_emt_default_magic.meta[35], out, extra_arg                                           \
+        );                                                                                         \
     }                                                                                              \
     void emt_default_out(const void* data, emt_size_t total_size, void* extra_arg) {               \
         (void) extra_arg; /* unused */                                                             \
@@ -637,18 +640,11 @@ static inline void emt_serialize_varint(
         emt_record_in_flight = 0;                                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic =                                                        \
-        EMT_MAGIC(EMT_ENCODING_NONE, sizeof(emt_ptr_bytes), alignment_power)
+        EMT_MAGIC(EMT_ENCODING_NONE, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding)
 
 #endif // EMT_FLOCK_FILE && EMT_FUNLOCK_FILE
 
 #endif // not EMT_NO_LIBC
-
-#define EMT_INIT(magic_ptr, serialize_ptr, out_fn, begin, finish, extra_arg)                       \
-    do {                                                                                           \
-        begin((const void*) (magic_ptr), sizeof(emt_magic_t), extra_arg);                          \
-        serialize_ptr((const void*) (magic_ptr), out_fn, extra_arg);                               \
-        finish((const void*) (magic_ptr), sizeof(emt_magic_t), extra_arg);                         \
-    } while (0)
 
 #if defined(EMT_DEFAULT_ATTR) && defined(EMT_DEFAULT_ALIGNMENT_POWER)
 
@@ -676,32 +672,43 @@ static inline void emt_serialize_varint(
 
 #ifdef EMT_FILE
 #define EMTRACE_MAGIC(emt_ptr_len)                                                                 \
-    EMT_FILE(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, stdout)
+    EMT_FILE(                                                                                      \
+        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING,      \
+        stdout                                                                                     \
+    )
+#define EMTRACE_MAGIC_PTR(emt_ptr_len, ptr_encoding)                                               \
+    EMT_FILE(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, ptr_encoding, stdout)
 #endif
 
 #ifdef EMT_FILE_COBS
 #define EMTRACE_MAGIC_COBS(emt_ptr_len)                                                            \
-    EMT_FILE_COBS(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, stdout)
+    EMT_FILE_COBS(                                                                                 \
+        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING,      \
+        stdout                                                                                     \
+    )
+#define EMTRACE_MAGIC_COBS_PTR(emt_ptr_len, ptr_encoding)                                          \
+    EMT_FILE_COBS(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, ptr_encoding, stdout)
 #endif
 
 #ifdef EMT_FILE_COBS_PASSTHROUGH
 #define EMTRACE_MAGIC_COBS_PASSTHROUGH(emt_ptr_len)                                                \
-    EMT_FILE_COBS_PASSTHROUGH(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, stdout)
+    EMT_FILE_COBS_PASSTHROUGH(                                                                     \
+        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING,      \
+        stdout                                                                                     \
+    )
+#define EMTRACE_MAGIC_COBS_PASSTHROUGH_PTR(emt_ptr_len, ptr_encoding)                              \
+    EMT_FILE_COBS_PASSTHROUGH(                                                                     \
+        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, ptr_encoding, stdout           \
+    )
 #endif
 
-#ifndef EMT_NO_LIBC
-static inline void emtrace_init(void) {
-#ifdef _WIN32
-    // this prevents byte `0xa` from being replaced with the sequence `0xd` `0xa` (carriage return)
+#if defined(_WIN32) && !defined(EMT_NO_LIBC)
+/// Switches stdout to binary mode so that the CRT does not translate `\n` into
+/// `\r\n`. Only needed on Windows; there is no initialization frame.
+static inline void emtrace_init_stdout_win(void) {
     _setmode(_fileno(stdout), _O_BINARY);
-#endif
-    setvbuf(stdout, NULL, _IOFBF, 0);
-    EMT_INIT(
-        &g_emt_default_magic, emt_default_serialize_pointer, emt_default_out, emt_default_begin,
-        emt_default_finish, stdout
-    );
 }
-#endif // not EMT_NO_LIBC
+#endif
 
 #endif // EMT_DEFAULT_ATTR
 

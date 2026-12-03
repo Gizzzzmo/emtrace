@@ -22,7 +22,9 @@ using std::int16_t;
 using std::int8_t;
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     int arr1[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     std::span<int> ptr{arr1};

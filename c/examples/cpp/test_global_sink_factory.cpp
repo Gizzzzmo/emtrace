@@ -23,7 +23,9 @@ auto capture() -> std::vector<unsigned char>& {
 MTRACE_MAGIC(capture);
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("factory {}", 1);
     MTRACELN("factory {}", 2);

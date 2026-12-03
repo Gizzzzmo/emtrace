@@ -105,7 +105,9 @@ EXPECT_OUTPUT(
 );
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     const Point point{
         .visible = true,

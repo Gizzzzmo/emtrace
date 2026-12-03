@@ -40,24 +40,36 @@ struct emt::Sink<StaticBuffer&> {
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
     static constexpr emt_size_t ptr_width = emt::default_ptr_width;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
+    static constexpr unsigned char ptr_encoding_id = EMT_PTR_ENCODING_MGIC_DELTA;
 
     Sink(StaticBuffer& buffer, const void* /*record*/, emt_size_t /*total_size*/)
         : buffer(buffer) {}
 
     [[nodiscard]] static auto begin() -> std::optional<Error> { return std::nullopt; }
 
-    // Writes the address of the record, shifted right by alignment_power, as ptr_width bytes
+    // Writes the difference to the MGIC record, right-shifted by alignment_power, as a zigzag
+    // LEB128 varint.
     template <typename SI>
     [[nodiscard]] static auto out_ptr(SI&& sink_impl, const void* record)
         -> std::optional<typename std::remove_reference_t<SI>::Error> {
-        const emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
+        const emt_ptr_t target = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
+        const emt_ptr_t base =
+            reinterpret_cast<emt_ptr_t>(&::g_emt_default_magic) >> alignment_power;
+        emt_ptr_t value =
+            target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
 
-        std::array<unsigned char, ptr_width> bytes{};
-        for (emt_size_t i = 0; i < ptr_width; i++) {
-            bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
-        }
+        std::array<unsigned char, sizeof(emt_ptr_t) * 2> bytes{};
+        emt_size_t length = 0;
+        do {
+            unsigned char byte = static_cast<unsigned char>(value & 0x7F);
+            value >>= 7;
+            if (value != 0) {
+                byte |= 0x80;
+            }
+            bytes[length++] = byte;
+        } while (value != 0);
 
-        return std::forward<SI>(sink_impl).out(bytes.data(), bytes.size());
+        return std::forward<SI>(sink_impl).out(bytes.data(), length);
     }
 
     [[nodiscard]] auto out(const void* data, emt_size_t size) -> std::optional<Error> {
@@ -100,7 +112,9 @@ void commit_or_roll_back(const std::optional<OverflowError>& error, StaticBuffer
 } // namespace
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     StaticBuffer buffer;
 

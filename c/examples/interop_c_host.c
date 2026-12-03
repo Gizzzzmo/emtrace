@@ -5,7 +5,7 @@
 // it has no `magic!()` of its own, so its `traceln!` calls resolve those symbols
 // at link time against this executable's definitions - records from both
 // languages flow through one sink (stdio on stdout, unbuffered via
-// `emtrace_init()`).
+// `emtrace_init_stdout_win()`).
 #include <stddef.h>
 
 #include <emtrace/emtrace.h>
@@ -33,7 +33,9 @@ EXPECT_OUTPUT(
 EMTRACE_MAGIC(3);
 
 int main(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
     for (int i = 0; i < 5; i++) {
         rust_side_trace(i);
         EMTRACELN_F("C executable: iteration {:d}", VAL(int, i));

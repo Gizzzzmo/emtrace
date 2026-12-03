@@ -9,7 +9,7 @@
 // emt::opt_sink. Other options, like the formatter and the alignment of the record, can be given
 // along with it. All of them are placed after the format arguments, and can be given in any order.
 //
-// The sinks used here are compatible with the default one (same pointer width, and alignment),
+// The sinks used here are compatible with the default one (same pointer encoding and alignment),
 // so the records they receive can be decoded using the information in the MGIC record.
 
 EXPECT_OUTPUT(
@@ -28,7 +28,9 @@ EXPECT_OUTPUT(
 MTRACE_MAGIC();
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     std::vector<unsigned char> vector_sink;
     std::ostringstream string_stream;
@@ -52,8 +54,8 @@ auto main() -> int {
         emt::opt_align<512>, 7
     );
 
-    // Nothing has been sent to stdout so far apart from the very first record and the line
-    // using the default sink. Now forward everything that has been captured.
+    // Nothing has been sent to stdout so far apart from the line using the default sink. Now
+    // forward everything that has been captured.
     std::cout.write(
         reinterpret_cast<const char*>(vector_sink.data()),
         static_cast<std::streamsize>(vector_sink.size())

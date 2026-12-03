@@ -50,7 +50,9 @@ include it (works out of the gate with gcc, and clang).
 EMTRACE_MAGIC(3);
 
 int main(void) {
-    emtrace_init();
+    // On Windows only also call this
+    // emtrace_init_stdout_win();
+
     EMTRACELN("Hello World!");
 
     int a = 1;
@@ -99,7 +101,9 @@ macros, for example, deduce their argument types:
 MTRACE_MAGIC()
 
 auto main() -> int {
-    emt::init();
+    // On Windows only also call this
+    // emt::init_stdout_win();
+
     MTRACELN("Hello World!");
 
     int a = 1;

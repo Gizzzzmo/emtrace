@@ -21,7 +21,9 @@ EXPECT_OUTPUT(
 MTRACE_MAGIC();
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("Custom section works: {}", 7);
     MTRACELN("Custom section works: done");

@@ -21,7 +21,9 @@ EMTRACE_MAGIC(3);
 #endif
 
 int main(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
     int arr1[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     const int* ptr = arr1;
     EMTRACELN_F("{}\n{}", ARR(int, arr1), STS(int, ptr, 10));

@@ -3,7 +3,9 @@
 EMTRACE_MAGIC(3);
 
 int main(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
     EMTRACELN("Hello World!");
 
     int a = 1;

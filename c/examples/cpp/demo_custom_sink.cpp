@@ -16,7 +16,9 @@ MTRACE_MAGIC();
 
 auto main() -> int {
     // The default sink writes to stdout
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
     MTRACELN("This record goes to stdout.");
 
     // Any std::vector<unsigned char> can serve as a sink. Its content is the same stream of bytes

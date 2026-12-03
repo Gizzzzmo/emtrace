@@ -40,7 +40,7 @@ static inline emt_size_t emt_strlen(const char* str) {
 #endif // EMT_OFFSETOF
 #endif // EMT_NO_LIBC
 
-// to switch stdout to binary mode in `emtrace_init()`
+// to switch stdout to binary mode in `emtrace_init_stdout_win()`
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -69,7 +69,7 @@ extern "C" {
 #endif
 
 /// Version of the MGIC record type's layout.
-#define EMT_MAGIC_VERSION_MAJOR 1
+#define EMT_MAGIC_VERSION_MAJOR 2
 #define EMT_MAGIC_VERSION_MINOR 0
 /// Version of the TRCE record type's layout.
 #define EMT_TRACE_VERSION_MAJOR 3
@@ -83,7 +83,7 @@ extern "C" {
 #define EMT_ENDIANNESS_PROBE ((emt_size_t) 0x0706050403020100)
 
 /// MGIC record: 'EMT' prefix (3) + metadata bytes (7) + 'MGIC' type (4).
-/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[35].
+/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[36].
 ///
 /// Byte layout of framing[14]:
 ///   [0..2]  = 'E', 'M', 'T'
@@ -98,18 +98,99 @@ extern "C" {
 ///   [9]     = EMT_MAGIC_VERSION_MINOR
 ///   [10..13] = 'M', 'G', 'I', 'C'
 ///
-/// Byte layout of meta[35]:
+/// Byte layout of meta[36]:
 ///   [0..31] = 32-byte magic constant
 ///   [32]    = sizeof(emt_ptr_t)
 ///   [33]    = EMT_ALIGNMENT_POWER
-///   [34]    = encoding id
+///   [34]    = stream encoding id
+///   [35]    = pointer encoding id
 typedef struct {
     unsigned char framing[14];   ///< 'E','M','T' + 7 metadata bytes + 'M','G','I','C'
     emt_size_t record_size;      ///< total size of this record in bytes
     emt_size_t endianness_probe; ///< endianness probe value (see TRACE_FORMAT.md)
-    unsigned char meta[35];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
-                                 ///<   encoding_id(1)
+    unsigned char meta[36];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
+                                 ///<   encoding_id(1) + ptr_encoding_id(1)
 } emt_magic_t;
+
+/// In the MGIC record: record pointers are absolute runtime addresses, shifted right.
+#define EMT_PTR_ENCODING_ABSOLUTE ((emt_size_t) 1)
+/// In the MGIC record: record pointers are MGIC-relative zigzag LEB128 varints.
+#define EMT_PTR_ENCODING_MGIC_DELTA ((emt_size_t) 2)
+
+#ifndef EMT_DEFAULT_PTR_ENCODING
+#define EMT_DEFAULT_PTR_ENCODING EMT_PTR_ENCODING_MGIC_DELTA
+#endif
+
+/// Writes an unsigned LEB128 varint through *out*.
+static inline void emt_out_varint(
+    emt_ptr_t value,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    unsigned char bytes[sizeof(emt_ptr_t) * 2];
+    emt_size_t length = 0;
+
+    do {
+        unsigned char byte = (unsigned char) (value & 0x7F);
+        value >>= 7;
+        if (value != 0) {
+            byte |= 0x80;
+        }
+        bytes[length++] = byte;
+    } while (value != 0);
+
+    out(bytes, length, extra_arg);
+}
+
+/// Writes a shifted absolute pointer through *out*.
+static inline void emt_out_absolute_pointer(
+    const void* ptr,
+    emt_size_t ptr_width,
+    unsigned char alignment_power,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    emt_ptr_t shifted = ((emt_ptr_t) ptr) >> alignment_power;
+    unsigned char bytes[sizeof(emt_ptr_t)];
+
+    for (emt_size_t i = 0; i < ptr_width; i++) {
+        bytes[i] = (unsigned char) (shifted >> (i * 8));
+    }
+
+    out(bytes, ptr_width, extra_arg);
+}
+
+/// Writes a zigzag LEB128 pointer relative to *mgic* through *out*.
+static inline void emt_out_mgic_delta_pointer(
+    const void* ptr,
+    const void* mgic,
+    unsigned char alignment_power,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    emt_ptr_t target = ((emt_ptr_t) ptr) >> alignment_power;
+    emt_ptr_t base = ((emt_ptr_t) mgic) >> alignment_power;
+    emt_ptr_t value = target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
+
+    emt_out_varint(value, out, extra_arg);
+}
+
+/// Writes one record pointer through *out* according to *ptr_encoding*.
+static inline void emt_out_pointer(
+    const void* ptr,
+    const void* mgic,
+    emt_size_t ptr_width,
+    unsigned char alignment_power,
+    unsigned char ptr_encoding,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    if (ptr_encoding == EMT_PTR_ENCODING_ABSOLUTE) {
+        emt_out_absolute_pointer(ptr, ptr_width, alignment_power, out, extra_arg);
+    } else if (ptr_encoding == EMT_PTR_ENCODING_MGIC_DELTA) {
+        emt_out_mgic_delta_pointer(ptr, mgic, alignment_power, out, extra_arg);
+    }
+}
 
 void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg);
 void emt_default_out(const void* data, emt_size_t size, void* extra_arg);
@@ -202,7 +283,7 @@ enum : emt_size_t {
 /// Use COBS encoding for the bytestream.
 #define EMT_ENCODING_COBS ((emt_size_t) 1)
 #define EMT_ENCODING_COBS_PASSTHROUGH ((emt_size_t) 2)
-#endif
+#endif // (C23/C++11) enum vs macros
 
 #ifdef __cplusplus
 }

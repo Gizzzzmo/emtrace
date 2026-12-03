@@ -14,15 +14,15 @@ using cxxtest::Bytes;
 using cxxtest::bytes_of;
 using cxxtest::concat;
 using cxxtest::payload;
+using cxxtest::pointer_len;
 using cxxtest::pointer_of;
-using cxxtest::ptr_width;
 using cxxtest::text;
 
 CXX_TEST(integer_argument) {
     Bytes capture;
     MTRACE("{}", 32, emt::opt_sink(capture));
 
-    CXX_REQUIRE_EQ(capture.size(), ptr_width + sizeof(int));
+    CXX_REQUIRE_EQ(capture.size(), pointer_len(capture) + sizeof(int));
     CXX_CHECK_EQ(payload(capture), bytes_of(32));
 }
 
@@ -30,7 +30,7 @@ CXX_TEST(no_arguments_writes_only_the_pointer) {
     Bytes capture;
     MTRACE("nothing but a string", emt::opt_sink(capture));
 
-    CXX_CHECK_EQ(capture.size(), ptr_width);
+    CXX_CHECK_EQ(capture.size(), pointer_len(capture));
 }
 
 CXX_TEST(arguments_are_written_in_order_without_padding) {

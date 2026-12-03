@@ -13,7 +13,9 @@ auto main() -> int {
             );
         }
     };
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
     auto t1 = std::thread(work);
     auto t2 = std::thread(work);
     t1.join();

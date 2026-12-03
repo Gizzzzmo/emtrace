@@ -13,7 +13,7 @@
 
 namespace cxxtest {
 
-/// Width of the pointer at the start of every record when using the default pointer serialization.
+/// Width of the pointer used by the explicit absolute test sinks in this test suite.
 inline constexpr std::size_t ptr_width = emt::default_ptr_width;
 
 /// The object representation of a value
@@ -68,19 +68,33 @@ auto concat(const Parts&... parts) -> Bytes {
     return bytes;
 }
 
+/// Length of the MGIC-delta LEB128 pointer at the start of a record
+inline auto pointer_len(const Bytes& record) -> std::size_t {
+    std::size_t len = 0;
+    while (len < record.size()) {
+        const bool more = (record[len] & 0x80) != 0;
+        len++;
+        if (!more) {
+            break;
+        }
+    }
+    return len;
+}
+
 /// Everything that was written for a record except for its pointer
 inline auto payload(const Bytes& record) -> Bytes {
-    if (record.size() < ptr_width) {
+    const std::size_t len = pointer_len(record);
+    if (record.size() < len) {
         return {};
     }
-    return {record.begin() + static_cast<std::ptrdiff_t>(ptr_width), record.end()};
+    return {record.begin() + static_cast<std::ptrdiff_t>(len), record.end()};
 }
 
 /// The pointer at the start of a record
 inline auto pointer_of(const Bytes& record) -> Bytes {
     return {
         record.begin(),
-        record.begin() + static_cast<std::ptrdiff_t>(std::min(ptr_width, record.size()))
+        record.begin() + static_cast<std::ptrdiff_t>(pointer_len(record))
     };
 }
 

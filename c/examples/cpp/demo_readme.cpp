@@ -3,7 +3,9 @@
 MTRACE_MAGIC();
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
     MTRACELN("Hello World!");
 
     int a = 1;

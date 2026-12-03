@@ -15,14 +15,19 @@
 #define SA struct sockaddr
 
 static void out(const void* data, size_t size, int connfd) { (void) write(connfd, data, size); }
+static void out_void(const void* data, size_t size, void* extra_arg) {
+    out(data, size, (int) (intptr_t) extra_arg);
+}
 static void begin(const void* info, size_t total_size, int connfd) {
     (void) info;
     (void) total_size;
     (void) connfd;
 }
 #define SERIALIZE_POINTER(ptr, out_fn, connfd)                                                     \
-    uintptr_t ser_ptr = (uintptr_t) (ptr);                                                         \
-    out(&ser_ptr, sizeof(ser_ptr), connfd);
+    emt_out_pointer(                                                                               \
+        ptr, &magic, sizeof(emt_ptr_t), 0, EMT_PTR_ENCODING_MGIC_DELTA, out_void,                   \
+        (void*) (intptr_t) (connfd)                                                                 \
+    );
 
 #define DUMMY(x, y, z) ((void) 0)
 
@@ -82,9 +87,10 @@ int main(void) {
             printf("server accept the client...\n");
         }
 
-        EMT_DEFAULT_SEC_ATTR static emt_magic_t magic = EMT_MAGIC(EMT_ENCODING_NONE, 3, 0);
+        EMT_DEFAULT_SEC_ATTR static emt_magic_t magic = EMT_MAGIC(
+            EMT_ENCODING_NONE, sizeof(emt_ptr_t), 0, EMT_PTR_ENCODING_MGIC_DELTA
+        );
 
-        EMT_INIT(&magic, SERIALIZE_POINTER, out, begin, DUMMY, connfd);
         int x = 1;
         int y = 2;
         for (int i = 0; i < 15; i++) {

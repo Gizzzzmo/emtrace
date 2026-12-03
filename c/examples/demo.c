@@ -7,7 +7,9 @@ static void bar(void) { EMTRACE("YAY\n"); }
 EMTRACE_MAGIC(3);
 
 int main(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
     int8_t y = 2;
     bar();
     for (uint8_t k = 0; k < 1; k++) {

@@ -10,7 +10,9 @@ EXPECT_OUTPUT(
 MTRACE_MAGIC(CPP_TEST_SINK);
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("Hello from the basic test!");
     int x = 42;

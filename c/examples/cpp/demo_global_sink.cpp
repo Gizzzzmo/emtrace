@@ -28,7 +28,9 @@ auto collected() -> const Buffer& { return emt::GlobalSink<Buffer>::inner_sink; 
 auto main() -> int {
     // Writes the pointer to the MGIC record to the stream, which the parser needs to make sense of
     // everything that follows. This is also collected by the global sink.
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
     std::cerr << "after init: " << collected().size() << " bytes\n";
 
     MTRACELN("Hello from the global sink!");

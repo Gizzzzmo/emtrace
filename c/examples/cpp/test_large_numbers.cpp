@@ -16,7 +16,9 @@ using std::int64_t;
 using std::uint64_t;
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("Large integers:");
 

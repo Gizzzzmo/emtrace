@@ -10,14 +10,16 @@
 #include "emtrace/emtrace.h"
 
 #ifdef TEST_COBS
-EMTRACE_MAGIC_COBS(1);
+EMTRACE_MAGIC_COBS_PTR(1, EMT_PTR_ENCODING_ABSOLUTE);
 #else
-EMTRACE_MAGIC(1);
+EMTRACE_MAGIC_PTR(1, EMT_PTR_ENCODING_ABSOLUTE);
 #endif
 
 // NOLINTNEXTLINE(readability-function-size)
 int main(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
 
     EMTRACE("blub");
     EMTRACE("blub");

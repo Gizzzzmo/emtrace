@@ -60,7 +60,7 @@ static inline emt_size_t emt_strlen(const char* str) {
 #endif // EMT_OFFSETOF
 #endif // EMT_NO_LIBC
 
-// to switch stdout to binary mode in `emtrace_init()`
+// to switch stdout to binary mode in `emtrace_init_stdout_win()`
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -89,7 +89,7 @@ extern "C" {
 #endif
 
 /// Version of the MGIC record type's layout.
-#define EMT_MAGIC_VERSION_MAJOR 1
+#define EMT_MAGIC_VERSION_MAJOR 2
 #define EMT_MAGIC_VERSION_MINOR 0
 /// Version of the TRCE record type's layout.
 #define EMT_TRACE_VERSION_MAJOR 3
@@ -103,7 +103,7 @@ extern "C" {
 #define EMT_ENDIANNESS_PROBE ((emt_size_t) 0x0706050403020100)
 
 /// MGIC record: 'EMT' prefix (3) + metadata bytes (7) + 'MGIC' type (4).
-/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[35].
+/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[36].
 ///
 /// Byte layout of framing[14]:
 ///   [0..2]  = 'E', 'M', 'T'
@@ -118,18 +118,99 @@ extern "C" {
 ///   [9]     = EMT_MAGIC_VERSION_MINOR
 ///   [10..13] = 'M', 'G', 'I', 'C'
 ///
-/// Byte layout of meta[35]:
+/// Byte layout of meta[36]:
 ///   [0..31] = 32-byte magic constant
 ///   [32]    = sizeof(emt_ptr_t)
 ///   [33]    = EMT_ALIGNMENT_POWER
-///   [34]    = encoding id
+///   [34]    = stream encoding id
+///   [35]    = pointer encoding id
 typedef struct {
     unsigned char framing[14];   ///< 'E','M','T' + 7 metadata bytes + 'M','G','I','C'
     emt_size_t record_size;      ///< total size of this record in bytes
     emt_size_t endianness_probe; ///< endianness probe value (see TRACE_FORMAT.md)
-    unsigned char meta[35];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
-                                 ///<   encoding_id(1)
+    unsigned char meta[36];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
+                                 ///<   encoding_id(1) + ptr_encoding_id(1)
 } emt_magic_t;
+
+/// In the MGIC record: record pointers are absolute runtime addresses, shifted right.
+#define EMT_PTR_ENCODING_ABSOLUTE ((emt_size_t) 1)
+/// In the MGIC record: record pointers are MGIC-relative zigzag LEB128 varints.
+#define EMT_PTR_ENCODING_MGIC_DELTA ((emt_size_t) 2)
+
+#ifndef EMT_DEFAULT_PTR_ENCODING
+#define EMT_DEFAULT_PTR_ENCODING EMT_PTR_ENCODING_MGIC_DELTA
+#endif
+
+/// Writes an unsigned LEB128 varint through *out*.
+static inline void emt_out_varint(
+    emt_ptr_t value,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    unsigned char bytes[sizeof(emt_ptr_t) * 2];
+    emt_size_t length = 0;
+
+    do {
+        unsigned char byte = (unsigned char) (value & 0x7F);
+        value >>= 7;
+        if (value != 0) {
+            byte |= 0x80;
+        }
+        bytes[length++] = byte;
+    } while (value != 0);
+
+    out(bytes, length, extra_arg);
+}
+
+/// Writes a shifted absolute pointer through *out*.
+static inline void emt_out_absolute_pointer(
+    const void* ptr,
+    emt_size_t ptr_width,
+    unsigned char alignment_power,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    emt_ptr_t shifted = ((emt_ptr_t) ptr) >> alignment_power;
+    unsigned char bytes[sizeof(emt_ptr_t)];
+
+    for (emt_size_t i = 0; i < ptr_width; i++) {
+        bytes[i] = (unsigned char) (shifted >> (i * 8));
+    }
+
+    out(bytes, ptr_width, extra_arg);
+}
+
+/// Writes a zigzag LEB128 pointer relative to *mgic* through *out*.
+static inline void emt_out_mgic_delta_pointer(
+    const void* ptr,
+    const void* mgic,
+    unsigned char alignment_power,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    emt_ptr_t target = ((emt_ptr_t) ptr) >> alignment_power;
+    emt_ptr_t base = ((emt_ptr_t) mgic) >> alignment_power;
+    emt_ptr_t value = target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
+
+    emt_out_varint(value, out, extra_arg);
+}
+
+/// Writes one record pointer through *out* according to *ptr_encoding*.
+static inline void emt_out_pointer(
+    const void* ptr,
+    const void* mgic,
+    emt_size_t ptr_width,
+    unsigned char alignment_power,
+    unsigned char ptr_encoding,
+    void (*out)(const void* data, emt_size_t size, void* extra_arg),
+    void* extra_arg
+) {
+    if (ptr_encoding == EMT_PTR_ENCODING_ABSOLUTE) {
+        emt_out_absolute_pointer(ptr, ptr_width, alignment_power, out, extra_arg);
+    } else if (ptr_encoding == EMT_PTR_ENCODING_MGIC_DELTA) {
+        emt_out_mgic_delta_pointer(ptr, mgic, alignment_power, out, extra_arg);
+    }
+}
 
 void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg);
 void emt_default_out(const void* data, emt_size_t size, void* extra_arg);
@@ -222,7 +303,7 @@ enum : emt_size_t {
 /// Use COBS encoding for the bytestream.
 #define EMT_ENCODING_COBS ((emt_size_t) 1)
 #define EMT_ENCODING_COBS_PASSTHROUGH ((emt_size_t) 2)
-#endif
+#endif // (C23/C++11) enum vs macros
 
 #ifdef __cplusplus
 }
@@ -422,9 +503,69 @@ concept IsSink = requires(T t, Sink<T> sink_impl, const void* ptr, emt_size_t si
     { Sink<T>::out_ptr(sink_impl, ptr) } -> std::same_as<std::optional<SinkError<T>>>;
     { sink_impl.out(ptr, size) } -> std::same_as<std::optional<SinkError<T>>>;
     { std::move(sink_impl).finish() } -> std::same_as<std::optional<SinkError<T>>>;
+    std::integral_constant<unsigned char, Sink<T>::ptr_encoding_id>{};
 };
 
 inline constexpr emt_size_t default_ptr_width = 3;
+
+namespace internal {
+
+template <typename SI>
+auto out_pointer_absolute(
+    SI&& sink_impl, const void* record, emt_size_t ptr_width, unsigned char alignment_power
+) -> std::optional<typename std::remove_reference_t<SI>::Error> {
+    const emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
+
+    std::array<unsigned char, sizeof(emt_ptr_t)> bytes{};
+    for (emt_size_t i = 0; i < ptr_width; i++) {
+        bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
+    }
+
+    return std::forward<SI>(sink_impl).out(bytes.data(), ptr_width);
+}
+
+template <typename SI>
+auto out_pointer_mgic_delta(
+    SI&& sink_impl, const void* record, const void* mgic, unsigned char alignment_power
+) -> std::optional<typename std::remove_reference_t<SI>::Error> {
+    const emt_ptr_t target = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
+    const emt_ptr_t base = reinterpret_cast<emt_ptr_t>(mgic) >> alignment_power;
+    emt_ptr_t value = target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
+
+    std::array<unsigned char, sizeof(emt_ptr_t) * 2> bytes{};
+    emt_size_t length = 0;
+    do {
+        unsigned char byte = static_cast<unsigned char>(value & 0x7F);
+        value >>= 7;
+        if (value != 0) {
+            byte |= 0x80;
+        }
+        bytes[length++] = byte;
+    } while (value != 0);
+
+    return std::forward<SI>(sink_impl).out(bytes.data(), length);
+}
+
+template <unsigned char PTR_ENCODING, typename SI>
+auto out_pointer(
+    SI&& sink_impl,
+    const void* record,
+    const void* mgic,
+    emt_size_t ptr_width,
+    unsigned char alignment_power
+) -> std::optional<typename std::remove_reference_t<SI>::Error> {
+    if constexpr (PTR_ENCODING == EMT_PTR_ENCODING_MGIC_DELTA) {
+        return out_pointer_mgic_delta(std::forward<SI>(sink_impl), record, mgic, alignment_power);
+    } else if constexpr (PTR_ENCODING == EMT_PTR_ENCODING_ABSOLUTE) {
+        return out_pointer_absolute(
+            std::forward<SI>(sink_impl), record, ptr_width, alignment_power
+        );
+    } else {
+        return std::nullopt;
+    }
+}
+
+} // namespace internal
 
 struct StdoutSink {};
 
@@ -432,8 +573,9 @@ template <>
 struct Sink<StdoutSink&> {
     using Error = Infallible;
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
-    static constexpr unsigned char ptr_width = default_ptr_width;
+    static constexpr emt_size_t ptr_width = default_ptr_width;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
+    static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
     Sink(StdoutSink, const void*, emt_size_t) : synced_stdout(std::cout) {}
 
@@ -442,14 +584,9 @@ struct Sink<StdoutSink&> {
     template <typename S>
     static auto out_ptr(S&& sink_impl, const void* record)
         -> std::optional<typename std::remove_reference_t<S>::Error> {
-        emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
-
-        std::array<unsigned char, ptr_width> bytes{};
-        for (emt_size_t i = 0; i < ptr_width; i++) {
-            bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
-        }
-
-        return std::forward<S>(sink_impl).out(bytes.data(), bytes.size());
+        return internal::out_pointer<ptr_encoding_id>(
+            std::forward<S>(sink_impl), record, &::g_emt_default_magic, ptr_width, alignment_power
+        );
     }
 
     auto out(const void* ptr, emt_size_t size) -> std::optional<Error> {
@@ -469,8 +606,9 @@ template <>
 struct Sink<std::ostream&> {
     using Error = Infallible;
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
-    static constexpr unsigned char ptr_width = default_ptr_width;
+    static constexpr emt_size_t ptr_width = default_ptr_width;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
+    static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
     Sink(std::ostream& stream, const void*, emt_size_t) : synced_stdout(stream) {}
 
@@ -480,14 +618,9 @@ struct Sink<std::ostream&> {
     [[nodiscard]]
     static auto out_ptr(SI&& sink_impl, const void* record)
         -> std::optional<typename std::remove_reference_t<SI>::Error> {
-        emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
-
-        std::array<unsigned char, ptr_width> bytes{};
-        for (emt_size_t i = 0; i < ptr_width; i++) {
-            bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
-        }
-
-        return std::forward<SI>(sink_impl).out(bytes.data(), bytes.size());
+        return internal::out_pointer<ptr_encoding_id>(
+            std::forward<SI>(sink_impl), record, &::g_emt_default_magic, ptr_width, alignment_power
+        );
     }
 
     auto out(const void* ptr, emt_size_t size) -> std::optional<Error> {
@@ -509,6 +642,7 @@ struct Sink<DefaultSink> {
     emt_size_t total_size;
 
     using Error = Infallible;
+    static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
     Sink(const DefaultSink, const void* record, emt_size_t total_size)
         : record(record), total_size(total_size) {}
@@ -544,9 +678,14 @@ struct Sink<DefaultSink> {
     }
 };
 
-/// Shifts the record address right by `SHIFT` bits, then emits the `N_BYTES`
-/// least-significant bytes (little-endian) through the sink.
-template <emt_size_t N_BYTES, unsigned char SHIFT, typename S = StdoutSink>
+/// Shifts the record address right by `SHIFT` bits and serializes it according
+/// to `PTR_ENCODING`: either `N_BYTES` least-significant bytes (absolute,
+/// little-endian), or an MGIC-relative zigzag LEB128 varint (delta).
+template <
+    emt_size_t N_BYTES,
+    unsigned char SHIFT,
+    typename S = StdoutSink,
+    unsigned char PTR_ENCODING = EMT_DEFAULT_PTR_ENCODING>
     requires(
         (IsSink<S> || IsSink<S&>) && N_BYTES > 0 && N_BYTES <= sizeof(emt_ptr_t) &&
         SHIFT < sizeof(emt_ptr_t) * 8
@@ -555,55 +694,55 @@ struct ChangePtr {
     S inner;
 };
 
-template <emt_size_t N_BYTES, unsigned char SHIFT, typename S>
+template <emt_size_t N_BYTES, unsigned char SHIFT, typename S, unsigned char PTR_ENCODING>
     requires(
         IsSink<S&> && N_BYTES > 0 && N_BYTES <= sizeof(emt_ptr_t) && SHIFT < sizeof(emt_ptr_t) * 8
     )
-struct Sink<ChangePtr<N_BYTES, SHIFT, S>&> : Sink<S&> {
+struct Sink<ChangePtr<N_BYTES, SHIFT, S, PTR_ENCODING>&> : Sink<S&> {
     static constexpr emt_size_t ptr_width = N_BYTES;
     static constexpr unsigned char alignment_power = SHIFT;
+    static constexpr unsigned char ptr_encoding_id = PTR_ENCODING;
     using Error = Sink<S&>::Error;
 
-    Sink(ChangePtr<ptr_width, alignment_power, S>& s, const void* record, emt_size_t total_size)
+    Sink(
+        ChangePtr<ptr_width, alignment_power, S, ptr_encoding_id>& s,
+        const void* record,
+        emt_size_t total_size
+    )
         : Sink<S&>{s.inner, record, total_size} {}
 
     template <typename SI>
     static auto out_ptr(SI&& sink_impl, const void* record)
         -> std::optional<typename std::remove_reference_t<SI>::Error> {
-        emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
-
-        std::array<unsigned char, ptr_width> bytes{};
-        for (emt_size_t i = 0; i < ptr_width; i++) {
-            bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
-        }
-
-        return std::forward<SI>(sink_impl).out(bytes.data(), bytes.size());
+        return internal::out_pointer<ptr_encoding_id>(
+            std::forward<SI>(sink_impl), record, &::g_emt_default_magic, ptr_width, alignment_power
+        );
     }
 };
 
-template <typename S, emt_size_t N_BYTES, unsigned char SHIFT>
+template <typename S, emt_size_t N_BYTES, unsigned char SHIFT, unsigned char PTR_ENCODING>
     requires(
         IsSink<S> && N_BYTES > 0 && N_BYTES <= sizeof(emt_ptr_t) && SHIFT < sizeof(emt_ptr_t) * 8
     )
-struct Sink<ChangePtr<N_BYTES, SHIFT, S>> : Sink<S> {
+struct Sink<ChangePtr<N_BYTES, SHIFT, S, PTR_ENCODING>> : Sink<S> {
     static constexpr emt_size_t ptr_width = N_BYTES;
     static constexpr unsigned char alignment_power = SHIFT;
+    static constexpr unsigned char ptr_encoding_id = PTR_ENCODING;
     using Error = Sink<S>::Error;
 
-    Sink(ChangePtr<ptr_width, alignment_power, S>&& s, const void* record, emt_size_t total_size)
+    Sink(
+        ChangePtr<ptr_width, alignment_power, S, ptr_encoding_id>&& s,
+        const void* record,
+        emt_size_t total_size
+    )
         : Sink<S>{std::move(s.inner), record, total_size} {}
 
     template <typename SI>
     static auto out_ptr(SI&& sink_impl, const void* record)
         -> std::optional<typename std::remove_reference_t<SI>::Error> {
-        emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
-
-        std::array<unsigned char, ptr_width> bytes{};
-        for (emt_size_t i = 0; i < ptr_width; i++) {
-            bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
-        }
-
-        return std::forward<SI>(sink_impl).out(bytes.data(), bytes.size());
+        return internal::out_pointer<ptr_encoding_id>(
+            std::forward<SI>(sink_impl), record, &::g_emt_default_magic, ptr_width, alignment_power
+        );
     }
 };
 
@@ -696,6 +835,7 @@ struct Sink<Cobs<S>> {
     static constexpr unsigned char encoding_id = EMT_ENCODING_COBS;
     static constexpr emt_size_t ptr_width = Sink<S>::ptr_width;
     static constexpr unsigned char alignment_power = Sink<S>::alignment_power;
+    static constexpr unsigned char ptr_encoding_id = Sink<S>::ptr_encoding_id;
 
     Sink(Cobs<S>&& sink, const void* record, emt_size_t total_size)
         : inner{std::move(sink.inner), record, total_size} {}
@@ -733,6 +873,7 @@ struct Sink<Cobs<S>&> {
     static constexpr unsigned char encoding_id = EMT_ENCODING_COBS;
     static constexpr emt_size_t ptr_width = Sink<S&>::ptr_width;
     static constexpr unsigned char alignment_power = Sink<S&>::alignment_power;
+    static constexpr unsigned char ptr_encoding_id = Sink<S&>::ptr_encoding_id;
 
     Sink(Cobs<S>& sink, const void* record, emt_size_t total_size)
         : inner{sink.inner, record, total_size} {}
@@ -1842,6 +1983,7 @@ struct Sink<std::vector<unsigned char>&> {
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
     static constexpr emt_size_t ptr_width = default_ptr_width;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
+    static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
     Sink(std::vector<unsigned char>& vec, const void*, emt_size_t) : buffer(vec) {}
 
@@ -1853,14 +1995,9 @@ struct Sink<std::vector<unsigned char>&> {
     template <typename SI>
     [[nodiscard]] static auto out_ptr(SI&& sink_impl, const void* record)
         -> std::optional<typename std::remove_reference_t<SI>::Error> {
-        emt_ptr_t shifted = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
-
-        std::array<unsigned char, ptr_width> bytes{};
-        for (emt_size_t i = 0; i < ptr_width; i++) {
-            bytes[i] = static_cast<unsigned char>(shifted >> (i * 8));
-        }
-
-        return std::forward<SI>(sink_impl).out(bytes.data(), bytes.size());
+        return internal::out_pointer<ptr_encoding_id>(
+            std::forward<SI>(sink_impl), record, &::g_emt_default_magic, ptr_width, alignment_power
+        );
     }
 
     [[nodiscard]]
@@ -2051,6 +2188,7 @@ struct MagicRecordConfig {
     unsigned char encoding = EMT_ENCODING_NONE;
     unsigned char ptr_width = static_cast<unsigned char>(Sink<StdoutSink&>::ptr_width);
     unsigned char alignment_power = Sink<StdoutSink&>::alignment_power;
+    unsigned char ptr_encoding = EMT_DEFAULT_PTR_ENCODING;
 };
 
 template <typename S = StdoutSink>
@@ -2146,6 +2284,7 @@ constexpr auto make_magic_config() -> MagicConfig<> { return {}; }
     record.meta[32] = config.ptr_width;
     record.meta[33] = config.alignment_power;
     record.meta[34] = config.encoding;
+    record.meta[35] = config.ptr_encoding;
 
     return record;
 }
@@ -2155,6 +2294,7 @@ template <typename S>
         std::integral_constant<emt_size_t, Sink<S&>::ptr_width>{};
         std::integral_constant<unsigned char, Sink<S&>::alignment_power>{};
         std::integral_constant<unsigned char, Sink<S&>::encoding_id>{};
+        std::integral_constant<unsigned char, Sink<S&>::ptr_encoding_id>{};
     }
 [[nodiscard]] consteval auto make_magic_record() noexcept -> emt_magic_t {
     return make_magic_record(
@@ -2162,6 +2302,7 @@ template <typename S>
             .encoding = Sink<S&>::encoding_id,
             .ptr_width = Sink<S&>::ptr_width,
             .alignment_power = Sink<S&>::alignment_power,
+            .ptr_encoding = Sink<S&>::ptr_encoding_id,
         }
     );
 }
@@ -2170,22 +2311,13 @@ static_assert(make_magic_record().record_size == sizeof(emt_magic_t));
 static_assert(make_magic_record().meta[32] == default_ptr_width);
 static_assert(make_magic_record().meta[33] == EMT_DEFAULT_ALIGNMENT_POWER);
 static_assert(make_magic_record().meta[34] == EMT_ENCODING_NONE);
+static_assert(make_magic_record().meta[35] == EMT_DEFAULT_PTR_ENCODING);
 
-/// Emits the serialized pointer to the MGIC record, which anchors the runtime
-/// stream to the section. Requires the default pipeline symbols supplied by
-/// `EMT_CPP_GLOBAL_SINK` (or a compatible
-/// host).
-inline void init() {
-#ifdef _WIN32
-    // Prevent byte `0xa` from being replaced with the sequence `0xd` `0xa`.
-    _setmode(_fileno(stdout), _O_BINARY);
+#if defined(_WIN32) && !defined(EMT_NO_LIBC)
+/// Switches stdout to binary mode so that the CRT does not translate `\n` into
+/// `\r\n`. Only needed on Windows; there is no initialization frame.
+inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
 #endif
-
-    Sink<DefaultSink> sink{DefaultSink{}, &::g_emt_default_magic, sizeof(emt_magic_t)};
-    (void) sink.begin();
-    (void) emt::Sink<emt::DefaultSink>::out_ptr(sink, &::g_emt_default_magic);
-    (void) sink.finish();
-}
 
 #define EMT_CPP_TRACE_IMPL(fmt_info_attributes, postfix, fmt, ...)                                 \
     []<typename... Args>(const Args&... args) -> auto {                                            \
@@ -2221,6 +2353,10 @@ inline void init() {
     using SinkType = CfgType::SinkType;                                                                                    \
     using GlobalSinkType = ::emt::GlobalSink<SinkType, cfg.get_factory()>;                                                 \
     using SinkImplType = GlobalSinkType::SinkImpl;                                                                         \
+    static_assert(                                                                                                         \
+        SinkImplType::ptr_encoding_id == ::emt::Sink<::emt::DefaultSink>::ptr_encoding_id,                                 \
+        "the configured sink's pointer encoding must match EMT_DEFAULT_PTR_ENCODING"                                       \
+    );                                                                                                                     \
     };                                                                                                                     \
     template <> /*NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration,bugprone-throwing-static-initialization)*/ \
     decltype(::emt::impl::GlobalSinkType::inner_sink)(::emt::impl::GlobalSinkType::inner_sink){                            \

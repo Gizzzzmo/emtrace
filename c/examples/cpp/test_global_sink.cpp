@@ -7,8 +7,8 @@
 // passed by value, like the vector here, is stored in a global variable, which is accessible via
 // emt::GlobalSink<SinkType>::inner_sink.
 //
-// Because the first record emt::init() writes also goes to the global sink, nothing reaches stdout
-// until we write out what has been collected.
+// Records using the global sink are collected; nothing reaches stdout until we write out what has
+// been collected.
 
 EXPECT_OUTPUT(
     "collected 1\n"
@@ -20,7 +20,9 @@ using Capture = std::vector<unsigned char>;
 MTRACE_MAGIC(Capture{});
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("collected {}", 1);
     MTRACELN("collected {}", 2);

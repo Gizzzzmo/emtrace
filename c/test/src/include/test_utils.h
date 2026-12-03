@@ -24,6 +24,8 @@ static inline void to_buffer(const void* data, size_t size, void* extra_arg) {
     buffer->size += size;
 }
 
+// Raw-byte tests use the absolute pointer encoding; end-to-end examples exercise the default
+// MGIC-delta encoding through the parser.
 static inline void serialize_pointer(
     const void* ptr, void (*out)(const void* data, size_t size, void* extra_arg), void* extra_arg
 ) {

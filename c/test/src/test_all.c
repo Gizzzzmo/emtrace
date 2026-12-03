@@ -71,6 +71,17 @@ int main(void) {
     total_result.passed += result.passed;
     total_result.failed += result.failed;
 
+    const char* test_names_pointer_encoding[] = {
+        "test_absolute_pointer_serialization",
+        "test_mgic_delta_positive_and_negative",
+        "test_mgic_delta_applies_alignment_shift",
+    };
+    tests = emt_get_pointer_encoding_tests(&count);
+    result = run_tests(&ctx, tests, count, test_names_pointer_encoding);
+    total_result.total += result.total;
+    total_result.passed += result.passed;
+    total_result.failed += result.failed;
+
     printf("\n========================================\n");
     printf("Test Results: %zu/%zu passed", total_result.passed, total_result.total);
     if (total_result.failed > 0) {

@@ -13,7 +13,9 @@ MTRACE_MAGIC(CPP_TEST_SINK);
 using std::uint8_t;
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     // Test mixing different types in one trace
     int int_val = 42;

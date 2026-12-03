@@ -38,7 +38,9 @@ MTRACE_MAGIC(CPP_TEST_SINK);
 using std::uint16_t;
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     std::vector<int> ints{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     MTRACELN("{}\n{}", ints, std::span<int>{ints});

@@ -15,7 +15,9 @@ EXPECT_OUTPUT(
 MTRACE_MAGIC(CPP_TEST_SINK);
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     constexpr unsigned __int128 u128_max = ~static_cast<unsigned __int128>(0);
     constexpr auto i128_max = static_cast<__int128>(u128_max >> 1);

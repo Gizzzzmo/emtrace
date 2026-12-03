@@ -48,7 +48,9 @@ MTRACE_MAGIC(CPP_TEST_SINK);
 namespace views = std::views;
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     std::vector<int> vec{1, 2, 3, 4, 5, 6};
     std::list<int> list{7, 8, 9};

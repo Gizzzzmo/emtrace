@@ -17,7 +17,9 @@ EMTRACE_MAGIC(3);
 #endif
 
 int main(void) {
-    emtrace_init();
+#ifdef _WIN32
+    emtrace_init_stdout_win();
+#endif
 
     // Test mixing different types in one trace
     int int_val = 42;

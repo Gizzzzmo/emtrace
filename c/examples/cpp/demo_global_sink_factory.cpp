@@ -4,8 +4,8 @@
 // first. For those, MTRACE_MAGIC takes a function without parameters that returns the sink (or a
 // reference to it) instead of a sink value. It is called once for every record.
 //
-// This demo writes the trace stream to a file. The factory is called for the first time when
-// emt::init() writes the first record, which is when the file gets opened. Decode the stream with
+// This demo writes the trace stream to a file. The factory is called for the first time when the
+// first MTRACE writes a record, which is when the file gets opened. Decode the stream with
 // `emtrace run ./demo_global_sink_factory_cpp --input demo_trace.bin`.
 #include <emtrace/emtrace.hpp>
 #include <fstream>
@@ -28,7 +28,9 @@ auto trace_stream() -> std::ostream& {
 MTRACE_MAGIC([]() -> std::ostream& { return trace_stream(); });
 
 auto main() -> int {
-    emt::init();
+#ifdef _WIN32
+    emt::init_stdout_win();
+#endif
 
     MTRACELN("Hello from the factory!");
 

@@ -141,13 +141,13 @@ CXX_TEST(opt_throw_fails_at_every_stage) {
 }
 
 CXX_TEST(formatter_options_do_not_change_the_data) {
-    RecordingSink py;
-    RecordingSink c_style;
+    Bytes py;
+    Bytes c_style;
     MTRACE("{}", 5, emt::opt_py_fmt, emt::opt_sink(py));
     MTRACE("%d", 5, emt::opt_c_style_fmt, emt::opt_sink(c_style));
 
-    CXX_CHECK_EQ(cxxtest::payload(py.bytes), bytes_of(5));
-    CXX_CHECK_EQ(cxxtest::payload(c_style.bytes), bytes_of(5));
+    CXX_CHECK_EQ(cxxtest::payload(py), bytes_of(5));
+    CXX_CHECK_EQ(cxxtest::payload(c_style), bytes_of(5));
 }
 
 CXX_TEST(no_format_option_allows_braces_in_the_string) {
