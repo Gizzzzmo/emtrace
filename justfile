@@ -171,7 +171,44 @@ publish_crates: (cargo "publish")
 
 publish_pypi: (twine "upload" "parser/dist/*")
 
-[parallel]
-publish_all: publish_crates publish_pypi
+# Create the GitHub release publishing the C and C++ single-header files for the
+# version in c/VERSION (tag: c_v<version>). Regenerates and verifies the headers
+# first. Extra ARGS are passed through to `gh release create` (e.g. --draft).
+# Needs an authenticated gh: `gh auth login`. If the release already exists, use
+# `gh release upload <tag> <file> --clobber` to replace its assets.
+[no-cd]
+publish_headers *ARGS: check-headers
+    #!/bin/sh
+    set -eu
+    version="$(cat c/VERSION)"
+    tag="c_v$version"
+    name="emtrace-c-$version"
 
+    if [ -n "$(git status --porcelain c/include)" ]; then
+        echo "c/include is dirty: commit the regenerated headers first" >&2
+        exit 1
+    fi
+
+    # tag HEAD locally (idempotent) and publish the tag
+    git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
+        git tag -a "$tag" -m "emtrace C/C++ headers v$version"
+    git push origin "$tag"
+
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    mkdir -p "$work/$name/include/emtrace"
+    cp c/include/c/include/emtrace/emtrace.h \
+       c/include/cxx/include/emtrace/emtrace.hpp \
+       "$work/$name/include/emtrace/"
+    (cd "$work" && tar czf "$name.tar.gz" "$name" && zip -qr "$name.zip" "$name")
+
+    gh release create "$tag" \
+        --verify-tag \
+        --title "emtrace C/C++ headers v$version" \
+        --generate-notes \
+        "$work/$name.tar.gz" \
+        "$work/$name.zip" \
+        c/include/c/include/emtrace/emtrace.h \
+        c/include/cxx/include/emtrace/emtrace.hpp \
+        "$@"
 

@@ -48,9 +48,11 @@
           ninja
           neocmakelsp
           conan
+          gh
           rustToolchain
           rustup
           xxd
+          zip
           just
           gersemi
           basedpyright
