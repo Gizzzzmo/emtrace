@@ -615,7 +615,7 @@ impl Sink for StdoutLock<'_> {
 
 /// The default sink of `trace!` and `traceln!`: it routes the trace's runtime stream
 /// through the four `emt_default_*` C-ABI symbols, resolved at *link time* (see
-/// [`magic!`](crate::magic) and `TRACE_FORMAT.md`).
+/// [`magic!`](crate::magic) and `docs/trace_format.md`).
 ///
 /// These symbols are defined by the host of the final binary - the `magic!` macro
 /// defines them in Rust, and the C `EMTRACE_MAGIC`-style macros in C. A binary that
@@ -1124,7 +1124,7 @@ pub mod record {
 /// Wrapper type for trace records stored in the `.emtrace` section.
 ///
 /// All records are `2^ALIGNMENT_POWER`-byte aligned, so that record pointers can be
-/// losslessly shifted at runtime (see TRACE_FORMAT.md). The alignment cannot live in
+/// losslessly shifted at runtime (see docs/trace_format.md). The alignment cannot live in
 /// a single definition: `repr(align)` requires a literal, so the active definition is
 /// selected behind the descending-priority `cfg_select!` ladder below. The
 /// `align_of` assertion below verifies the ladder against [`ALIGNMENT_POWER`].
@@ -1207,7 +1207,7 @@ const _: () = assert!(
 
 // The MGIC record and the runtime symbols, resolved at *link* time: the `magic!`
 // macro defines them in Rust hosts, and the C `EMTRACE_MAGIC`-style macros in C hosts
-// ("only the host artifact defines these", see TRACE_FORMAT.md). The default Rust
+// ("only the host artifact defines these", see docs/trace_format.md). The default Rust
 // sink ([`DefaultSink`]) routes through the functions, so host and guest artifacts
 // - in either language - interoperate freely.
 pub type EmtOutFn = unsafe extern "C" fn(*const u8, usize, *mut c_void);

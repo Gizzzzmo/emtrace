@@ -142,7 +142,7 @@ def check_section(
 
     # Alignment conformance: the MGIC record's declared alignment power must
     # not exceed the alignment power that all records in the section actually
-    # conform to (see TRACE_FORMAT.md).
+    # conform to (see docs/trace_format.md).
     power = mgic.alignment_power
     record_starts = [r.start for r in records if r.framing is not None]
     common = _common_alignment_power(record_starts)

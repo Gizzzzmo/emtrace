@@ -3,7 +3,7 @@
 How the bytes of a trace event are split up is fully determined by the type
 tree of its ``TRCE`` record — sizes, size flags, padding, and children — and
 by the runtime data version. Type ids play no role here (see
-``TRACE_FORMAT.md``); they are only used in stage 2
+``docs/trace_format.md``); they are only used in stage 2
 (:mod:`emtrace.stream.decoding`) to turn the byte tree into Python values.
 
 The framer is a pure function of a type tree and a byte source — a

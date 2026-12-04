@@ -212,3 +212,96 @@ publish_headers *ARGS: check-headers
         c/include/cxx/include/emtrace/emtrace.hpp \
         "$@"
 
+# Render the documentation in docs/ (currently only the trace format spec)
+# to html, and pdf
+render_docs:
+    #!/bin/sh
+    set -eu
+    version="$(cat docs/VERSION)"
+    mkdir -p docs/build
+    typst compile --features html --format html \
+        --input markdown=trace_format.md \
+        --input title="Trace Format" \
+        --input version="$version" \
+        docs/markdown_template.typ docs/build/trace_format.html
+    typst compile --input pdf=1 \
+        --input markdown=trace_format.md \
+        --input title="Trace Format" \
+        --input version="$version" \
+        docs/markdown_template.typ docs/build/trace_format.pdf
+    cp docs/site/style.css docs/build/style.css
+    python docs/site/build.py inject-css docs/build/trace_format.html style.css
+
+alias docs := render_docs
+
+# Publish the documentation in docs/ as a GitHub release (tag docs_v<version>;
+# assets trace_format.md and trace_format.pdf) and to the project's GitHub Pages
+[no-cd]
+publish_docs *ARGS: render_docs
+    #!/bin/sh
+    set -eu
+    version="$(cat docs/VERSION)"
+    tag="docs_v$version"
+
+    if [ -n "$(git status --porcelain docs/)" ]; then
+        echo "docs/ is dirty: commit the documentation first" >&2
+        exit 1
+    fi
+    mdformat --check docs/*.md
+
+    # tag HEAD locally (idempotent) and publish the tag
+    git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
+        git tag -a "$tag" -m "emtrace documentation v$version"
+    git push origin "$tag"
+
+    gh release create "$tag" \
+        --verify-tag \
+        --title "emtrace documentation v$version" \
+        --generate-notes \
+        docs/trace_format.md \
+        docs/build/trace_format.pdf \
+        "$@"
+
+    work="$(mktemp -d)"
+    site="$work/site"
+    trap 'git worktree remove --force "$site" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+    if git show-ref --verify --quiet refs/heads/gh-pages; then
+        git worktree add "$site" gh-pages
+    elif git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+        git worktree add --track -b gh-pages "$site" origin/gh-pages
+    else
+        git worktree add --orphan -b gh-pages "$site"
+    fi
+
+    # newest version, served from /docs/
+    mkdir -p "$site/docs/$tag"
+    cp docs/build/trace_format.html "$site/docs/index.html"
+    cp docs/trace_format.md "$site/docs/trace_format.md"
+    cp docs/build/trace_format.pdf "$site/docs/trace_format.pdf"
+    cp docs/site/style.css "$site/docs/style.css"
+    # immutable archive of this release, served from /docs/<tag>/
+    cp docs/build/trace_format.html "$site/docs/$tag/index.html"
+    cp docs/trace_format.md "$site/docs/$tag/trace_format.md"
+    cp docs/build/trace_format.pdf "$site/docs/$tag/trace_format.pdf"
+    cp docs/site/style.css "$site/docs/$tag/style.css"
+
+    cp docs/site/style.css "$site/style.css"
+    touch "$site/.nojekyll"
+    python docs/site/build.py landing docs/site/index.html "$site" "$site/index.html"
+
+    git -C "$site" add --all
+    if git -C "$site" diff --cached --quiet; then
+        echo "docs v$version is already deployed" >&2
+    else
+        git -C "$site" commit -m "docs v$version"
+        git -C "$site" push origin gh-pages
+    fi
+    git worktree remove --force "$site"
+
+    # serve the gh-pages branch at https://<owner>.github.io/<repo>/ (no-op when
+    # already enabled)
+    repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
+    gh api "repos/$repo/pages" >/dev/null 2>&1 ||
+        gh api --method POST "repos/$repo/pages" \
+            -f "source[branch]=gh-pages" -f "source[path]=/"

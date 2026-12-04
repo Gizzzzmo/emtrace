@@ -49,6 +49,7 @@
           neocmakelsp
           conan
           gh
+          typst
           rustToolchain
           rustup
           xxd

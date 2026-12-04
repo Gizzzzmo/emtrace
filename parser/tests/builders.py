@@ -1,7 +1,7 @@
 """Builders for spec-conformant section bytes and runtime streams (test helpers).
 
 All record builders produce valid, self-contained records as described in
-TRACE_FORMAT.md. The runtime stream encoder is the inverse of stage 1 of
+docs/trace_format.md. The runtime stream encoder is the inverse of stage 1 of
 decoding (:mod:`emtrace.stream.framing`).
 """
 

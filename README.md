@@ -38,6 +38,10 @@ emtrace run a.out
 and examining the emtrace data of binaries, object files, and static archives
 (see `emtrace --help`).
 
+The binary format itself is specified in
+[docs/trace_format.md](./docs/trace_format.md); a rendered version (HTML and
+PDF) is published at <https://gizzzzmo.github.io/emtrace/docs/>.
+
 ### In C
 
 The library currently consists of a single header. Simply download it from

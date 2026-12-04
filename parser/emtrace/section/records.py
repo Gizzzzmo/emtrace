@@ -1,4 +1,4 @@
-"""Parsing of the records in an emtrace section (see ``TRACE_FORMAT.md``).
+"""Parsing of the records in an emtrace section (see ``docs/trace_format.md``).
 
 This is the single record parser used by every consumer (``check``,
 ``inspect``, ``export``, and ``run``). It never raises for malformed input:

@@ -127,7 +127,7 @@ extern "C" {
 typedef struct {
     unsigned char framing[14];   ///< 'E','M','T' + 7 metadata bytes + 'M','G','I','C'
     emt_size_t record_size;      ///< total size of this record in bytes
-    emt_size_t endianness_probe; ///< endianness probe value (see TRACE_FORMAT.md)
+    emt_size_t endianness_probe; ///< endianness probe value
     unsigned char meta[36];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
                                  ///<   encoding_id(1) + ptr_encoding_id(1)
 } emt_magic_t;
@@ -444,7 +444,6 @@ static inline void emt_serialize_varint(
 #define EMT_F_COUNT_EMT_TAG_END
 
 // Layout entry count per tag: top-level type entry (5), plus child entry (6) for lists
-// (see TRACE_FORMAT.md)
 #define EMT_F_LAYOUT_SIZE_EMT_TAG_VAL(type, x) +5
 #define EMT_F_LAYOUT_SIZE_EMT_TAG_STR(x) +5
 #define EMT_F_LAYOUT_SIZE_EMT_TAG_ARR(type, x) +11

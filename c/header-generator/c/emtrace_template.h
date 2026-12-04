@@ -131,7 +131,6 @@ static inline void emt_serialize_varint(
 #define EMT_F_COUNT_EMT_TAG_END
 
 // Layout entry count per tag: top-level type entry (5), plus child entry (6) for lists
-// (see TRACE_FORMAT.md)
 #define EMT_F_LAYOUT_SIZE_EMT_TAG_VAL(type, x) +5
 #define EMT_F_LAYOUT_SIZE_EMT_TAG_STR(x) +5
 #define EMT_F_LAYOUT_SIZE_EMT_TAG_ARR(type, x) +11
@@ -357,7 +356,7 @@ static inline void emt_serialize_varint(
  *
  * When defining a custom variadic wrapper macro around `EMT_TRACE_F`, a plain forwarding call
  * (`EMT_TRACE_F(..., fmt, __VA_ARGS__)`) *can* work, but only if, in the preprocessor context of
- * the caller, the identifiers VAL, ARR, SLC, STS, and STR aren't defined as some other macro. 
+ * the caller, the identifiers VAL, ARR, SLC, STS, and STR aren't defined as some other macro.
  *
  * Instead one should use this macro, which prevents these identifiers from being expanded to
  * possibly existing macro definitions:
@@ -372,7 +371,7 @@ static inline void emt_serialize_varint(
  *
  * @param a0  The first trace argument, already token-pasted with `EMT_ARG_`.
  * @param ... Remaining unexpanded trace arguments followed by a trailing `EMT_END`.
- * 
+ *
  * For macro arguments preceding `a0` see documentation of EMT_TRACE_F
  */
 #define EMT_TRACE_F_FORWARD(                                                                       \
@@ -421,7 +420,7 @@ static inline void emt_serialize_varint(
  * properties are ensured. They are merely signals to the parser, so it knows how to decode the
  * stream. You must make sure independently that all runtime-emitted traces uphold these promises.
  */
-#define EMT_MAGIC(encoding, emt_ptr_len, alignment_power, ptr_encoding)                           \
+#define EMT_MAGIC(encoding, emt_ptr_len, alignment_power, ptr_encoding)                            \
     {                                                                                              \
         {                                                                                          \
             'E',                                                                                   \
@@ -568,10 +567,9 @@ static inline void emt_serialize_varint(
         EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
         emt_record_in_flight = 0;                                                                  \
     }                                                                                              \
-    attrs emt_magic_t g_emt_default_magic =                                                        \
-        EMT_MAGIC(                                                                                 \
-            EMT_ENCODING_COBS_PASSTHROUGH, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding     \
-        )
+    attrs emt_magic_t g_emt_default_magic = EMT_MAGIC(                                             \
+        EMT_ENCODING_COBS_PASSTHROUGH, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding        \
+    )
 
 #define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                       \
     static emt_cobs_state_t emt_cobs_state;                                                        \
@@ -705,9 +703,7 @@ static inline void emt_serialize_varint(
 #if defined(_WIN32) && !defined(EMT_NO_LIBC)
 /// Switches stdout to binary mode so that the CRT does not translate `\n` into
 /// `\r\n`. Only needed on Windows; there is no initialization frame.
-static inline void emtrace_init_stdout_win(void) {
-    _setmode(_fileno(stdout), _O_BINARY);
-}
+static inline void emtrace_init_stdout_win(void) { _setmode(_fileno(stdout), _O_BINARY); }
 #endif
 
 #endif // EMT_DEFAULT_ATTR

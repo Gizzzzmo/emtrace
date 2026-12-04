@@ -107,7 +107,7 @@ extern "C" {
 typedef struct {
     unsigned char framing[14];   ///< 'E','M','T' + 7 metadata bytes + 'M','G','I','C'
     emt_size_t record_size;      ///< total size of this record in bytes
-    emt_size_t endianness_probe; ///< endianness probe value (see TRACE_FORMAT.md)
+    emt_size_t endianness_probe; ///< endianness probe value
     unsigned char meta[36];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
                                  ///<   encoding_id(1) + ptr_encoding_id(1)
 } emt_magic_t;
