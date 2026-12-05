@@ -24,11 +24,10 @@ produces. Either directly use
 pip install emtrace
 ```
 
-Now you can choose the language you want to use below (either [C/C++](#in-c) or
-[Rust](#in-rust)). Once you have a compiled binary (regardless of source
-language) you can run it, and pipe its output into `emtrace run`, to which you
-also have to supply the path to the same binary. E.g. something like this
-(assuming your executable is a.out):
+Now you can choose the language you want to use below (either [C](#in-c),
+[Rust](#in-rust), or [C++](#in-c++)). Once you have a compiled binary
+(regardless of source language) you can run it via `emtrace run`. E.g. something
+like this (assuming your executable is a.out):
 
 ```bash
 emtrace run a.out
@@ -38,7 +37,7 @@ emtrace run a.out
 and examining the emtrace data of binaries, object files, and static archives
 (see `emtrace --help`).
 
-The binary format itself is specified
+The binary format itself that these commands analyze is specified
 [here](https://gizzzzmo.github.io/emtrace/docs/).
 
 ### In C
@@ -93,8 +92,8 @@ fn main() {
 ### In C++
 
 The [C](#in-c) implementation can be used in C++ (from C++11 and up) in exactly
-the same way. In addition, if your compiler supports C++20 or later, there is a
-dedicated C++ header (also downloadable from the
+the same way as in C. In addition, if your compiler supports C++20 or later,
+there is a dedicated C++ header (also downloadable from the
 [latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.4.0))
 that is more ergonomic to use and does not require the C header. Its `MTRACE`
 and `MTRACELN` macros, for example, deduce their argument types:
