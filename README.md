@@ -43,7 +43,7 @@ The binary format itself that these commands analyze is specified
 ### In C
 
 The library currently consists of a single header. Simply download it from
-[the latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.4.0)
+[the latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.5.0)
 , and include it (works out of the gate with gcc, and clang).
 
 ```c
@@ -94,7 +94,7 @@ fn main() {
 The [C](#in-c) implementation can be used in C++ (from C++11 and up) in exactly
 the same way as in C. In addition, if your compiler supports C++20 or later,
 there is a dedicated C++ header (also downloadable from the
-[latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.4.0))
+[latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.5.0))
 that is more ergonomic to use and does not require the C header. Its `MTRACE`
 and `MTRACELN` macros, for example, deduce their argument types:
 
