@@ -25,9 +25,9 @@ pip install emtrace
 ```
 
 Now you can choose the language you want to use below (either [C](#in-c),
-[Rust](#in-rust), or [C++](#in-c++)). Once you have a compiled binary
-(regardless of source language) you can run it via `emtrace run`. E.g. something
-like this (assuming your executable is a.out):
+[Rust](#in-rust), or [C++](#in-c-1) Once you have a compiled binary (regardless
+of source language) you can run it via `emtrace run`. E.g. something like this
+(assuming your executable is a.out):
 
 ```bash
 emtrace run a.out
@@ -73,7 +73,7 @@ int main(void) {
 > featureful. For more details see [below](#comparison).
 
 Use `cargo add emtrace` in your project to get the latest version from
-[crates.io](crates.io).
+[crates.io](https://crates.io).
 
 ```rust
 use emtrace::{init, traceln};
