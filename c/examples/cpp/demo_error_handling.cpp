@@ -60,7 +60,7 @@ struct emt::Sink<StaticBuffer&> {
         std::array<unsigned char, sizeof(emt_ptr_t) * 2> bytes{};
         emt_size_t length = 0;
         do {
-            unsigned char byte = static_cast<unsigned char>(value & 0x7F);
+            auto byte = static_cast<unsigned char>(value & 0x7F);
             value >>= 7;
             if (value != 0) {
                 byte |= 0x80;

@@ -101,7 +101,7 @@ CXX_TEST(change_ptr_defaults_to_a_mgic_delta_pointer) {
     Bytes expected_bytes;
     emt_ptr_t value = expected;
     do {
-        unsigned char byte = static_cast<unsigned char>(value & 0x7F);
+        auto byte = static_cast<unsigned char>(value & 0x7F);
         value >>= 7;
         if (value != 0) {
             byte |= 0x80;

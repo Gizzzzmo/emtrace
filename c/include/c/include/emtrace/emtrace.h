@@ -851,6 +851,7 @@ static inline void emt_serialize_varint(
 #define EMT_FILE_COBS_PASSTHROUGH(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)           \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
+    /* NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration) */                           \
     static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
@@ -887,6 +888,7 @@ static inline void emt_serialize_varint(
 #define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                       \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
+    /* NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration) */                           \
     static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
@@ -920,6 +922,7 @@ static inline void emt_serialize_varint(
 
 #define EMT_FILE(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                            \
     static int emt_record_in_flight;                                                               \
+    /* NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration) */                           \
     static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) info;                                                                               \
