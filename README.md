@@ -38,15 +38,14 @@ emtrace run a.out
 and examining the emtrace data of binaries, object files, and static archives
 (see `emtrace --help`).
 
-The binary format itself is specified in
-[docs/trace_format.md](./docs/trace_format.md); a rendered version (HTML and
-PDF) is published at <https://gizzzzmo.github.io/emtrace/docs/>.
+The binary format itself is specified
+[here](https://gizzzzmo.github.io/emtrace/docs/).
 
 ### In C
 
 The library currently consists of a single header. Simply download it from
-[the latest release](https://github.com/Gizzzzmo/emtrace/releases/latest) , and
-include it (works out of the gate with gcc, and clang).
+[the latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.4.0)
+, and include it (works out of the gate with gcc, and clang).
 
 ```c
 #include <emtrace/emtrace.h>
@@ -96,9 +95,9 @@ fn main() {
 The [C](#in-c) implementation can be used in C++ (from C++11 and up) in exactly
 the same way. In addition, if your compiler supports C++20 or later, there is a
 dedicated C++ header (also downloadable from the
-[latest release](https://github.com/Gizzzzmo/emtrace/releases/latest)) that is
-more ergonomic to use and does not require the C header. Its `MTRACE` and
-`MTRACELN` macros, for example, deduce their argument types:
+[latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.4.0))
+that is more ergonomic to use and does not require the C header. Its `MTRACE`
+and `MTRACELN` macros, for example, deduce their argument types:
 
 ```cpp
 #include <emtrace/emtrace.hpp>
