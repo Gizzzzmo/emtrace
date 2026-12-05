@@ -395,6 +395,13 @@ struct Child {
     static constexpr emt_size_t padding = padding_;
 };
 
+template <typename T, StringLiteral name_>
+struct Member {
+    using Type = T;
+    static constexpr StringLiteral name = name_;
+    emt_size_t offset;
+};
+
 template <typename T>
 struct Sink {};
 
@@ -443,6 +450,11 @@ static_assert(std::same_as<Concat<Ts<int>, Ts<int>, Ts<int>>, Ts<int, int, int>>
 template <typename... Ts, typename F>
 constexpr void for_types(F&& f) {
     (f.template operator()<Ts>(), ...);
+}
+
+template <auto... Vs, typename F>
+constexpr void for_vals(F&& f) {
+    (f.template operator()<Vs>(), ...);
 }
 
 template <typename T>
@@ -535,7 +547,7 @@ auto out_pointer_mgic_delta(
     std::array<unsigned char, sizeof(emt_ptr_t) * 2> bytes{};
     emt_size_t length = 0;
     do {
-        unsigned char byte = static_cast<unsigned char>(value & 0x7F);
+        auto byte = static_cast<unsigned char>(value & 0x7F);
         value >>= 7;
         if (value != 0) {
             byte |= 0x80;
@@ -1168,12 +1180,62 @@ struct AllTypesImpl<Ts<C, Cs...>> {
 template <typename... Ts>
 using AllTypes = AllTypesImpl<Ts...>::Type;
 
+template <emt_size_t total_size, Member... Ms>
+    requires(Traceable<typename decltype(Ms)::Type> && ...)
+struct StructChildrenImpl {
+    using Type = Ts<>;
+};
+
+template <emt_size_t total_size, Member M>
+struct StructChildrenImpl<total_size, M> {
+    using Type = Ts<Child<
+        typename decltype(M)::Type,
+        M.name,
+        total_size - M.offset - sizeof(typename decltype(M)::Type)>>;
+};
+
+template <emt_size_t total_size, Member M1, Member M2, Member... Ms>
+struct StructChildrenImpl<total_size, M1, M2, Ms...> {
+    using Type = Concat<
+        Ts<Child<
+            typename decltype(M1)::Type,
+            M1.name,
+            M2.offset - M1.offset - sizeof(typename decltype(M1)::Type)>>,
+        typename StructChildrenImpl<total_size, M2, Ms...>::Type>;
+};
+
+template <emt_size_t total_size, Member... Ms>
+using StructChildren = StructChildrenImpl<total_size, Ms...>::Type;
+
+template <typename T, Member M1, Member... Ms>
+constexpr auto members_consistent() -> bool {
+    if (M1.offset != 0) {
+        return false;
+    }
+
+    emt_size_t last_offset = 0;
+    bool consistent = true;
+
+    for_vals<M1, Ms...>([&]<Member M>() -> void {
+        if (last_offset > M.offset) {
+            consistent = false;
+        }
+        if (M.offset + sizeof(typename decltype(M)::Type) > sizeof(T)) {
+            consistent = false;
+        }
+        last_offset = M.offset;
+    });
+    return consistent;
+}
+
+} // namespace internal
+
 template <
     StringLiteral type_id_,
     typename T,
     typename Children_ = Ts<>,
     emt_size_t size_ = std::same_as<Children_, Ts<>> ? sizeof(T) : 1>
-    requires(IsTsOfChildren<Children_>)
+    requires(internal::IsTsOfChildren<Children_>)
 struct SimpleTrace {
     using Children = Children_;
     static constexpr StringLiteral type_id = type_id_;
@@ -1186,38 +1248,61 @@ struct SimpleTrace {
     static auto size(const T&) -> emt_size_t { return sizeof(T); }
 };
 
-} // namespace internal
-
 template <typename T>
     requires(std::unsigned_integral<T>)
-struct Trace<T> : internal::SimpleTrace<"unsigned", T> {};
+struct Trace<T> : SimpleTrace<"unsigned", T> {};
 
 static_assert(Traceable<unsigned int>);
 
 template <typename T>
     requires(std::signed_integral<T>)
-struct Trace<T> : internal::SimpleTrace<"signed", T> {};
+struct Trace<T> : SimpleTrace<"signed", T> {};
 
 static_assert(Traceable<int>);
 
 template <>
-struct Trace<bool> : internal::SimpleTrace<"bool", bool> {};
+struct Trace<bool> : SimpleTrace<"bool", bool> {};
 
 template <>
-struct Trace<char> : internal::SimpleTrace<"char", char> {};
+struct Trace<char> : SimpleTrace<"char", char> {};
 
 template <>
-struct Trace<unsigned char> : internal::SimpleTrace<"char", unsigned char> {};
+struct Trace<unsigned char> : SimpleTrace<"char", unsigned char> {};
 
 template <>
-struct Trace<signed char> : internal::SimpleTrace<"signed char", signed char> {};
+struct Trace<signed char> : SimpleTrace<"signed char", signed char> {};
 
 template <typename T>
     requires(std::floating_point<T>)
-struct Trace<T> : internal::SimpleTrace<"float", T> {};
+struct Trace<T> : SimpleTrace<"float", T> {};
 
 static_assert(Traceable<float>);
 static_assert(Traceable<double>);
+
+static_assert(std::same_as<
+              internal::StructChildren<sizeof(int), Member<int, "a">{.offset = 0}>,
+              Ts<Child<int, "a", 0>>>);
+
+static_assert(std::same_as<
+              internal::StructChildren<sizeof(int) + 1, Member<int, "a">{.offset = 0}>,
+              Ts<Child<int, "a", 1>>>);
+
+template <typename T, Member... Ms>
+    requires(internal::members_consistent<T, Ms...>())
+struct SimpleStruct {
+    using Children = internal::StructChildren<sizeof(T), Ms...>;
+    static constexpr StringLiteral type_id = "struct";
+    static constexpr SizeType size_type = StaticSize{1};
+    static constexpr bool simple = true;
+    template <typename S>
+    static auto serialize(const T& val, S& sink) -> std::optional<typename S::Error> {
+        return sink.out(&val, sizeof(T));
+    }
+    static auto size(const T&) -> emt_size_t { return sizeof(T); }
+};
+
+#define EMT_MEMBER(struct, name)                                                                   \
+    ::emt::Member<decltype(std::declval<struct>().name), #name> { offsetof(struct, name) }
 
 template <>
 struct Trace<std::string> {

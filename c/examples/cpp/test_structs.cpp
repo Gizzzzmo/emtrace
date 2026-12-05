@@ -1,11 +1,9 @@
 #include "test_utils.h"
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <emtrace/emtrace.hpp>
 #include <optional>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 // Structs are traced by implementing emt::Trace for them, with the type id "struct": a struct is a
@@ -25,31 +23,18 @@
 MTRACE_MAGIC(CPP_TEST_SINK);
 
 struct Point {
-    bool visible; // followed by padding, since `x` is aligned to 4 bytes
+    bool visible;
     std::int32_t x;
-    std::int16_t y; // followed by padding up to the end of the struct
+    std::int16_t y;
 };
 
-// The padding after a field is the gap up to the next field, or up to the end of the struct.
-constexpr emt_size_t visible_padding =
-    offsetof(Point, x) - offsetof(Point, visible) - sizeof(Point::visible);
-constexpr emt_size_t x_padding = offsetof(Point, y) - offsetof(Point, x) - sizeof(Point::x);
-constexpr emt_size_t y_padding = sizeof(Point) - offsetof(Point, y) - sizeof(Point::y);
-
-static_assert(std::is_trivially_copyable_v<Point> && std::is_standard_layout_v<Point>);
-static_assert(visible_padding > 0 && y_padding > 0, "Point should have padding");
-
+// A simple struct can be made traceable like so
 template <>
-struct emt::Trace<Point> : emt::internal::SimpleTrace<
-                               "struct",
+struct emt::Trace<Point> : emt::SimpleStruct<
                                Point,
-                               emt::Ts<
-                                   emt::Child<bool, "visible", visible_padding>,
-                                   emt::Child<std::int32_t, "x", x_padding>,
-                                   emt::Child<std::int16_t, "y", y_padding>>> {};
-
-// The type description of a simple type has to cover exactly the bytes of its memory.
-static_assert(emt::fixed_stream_size<Point>() == sizeof(Point));
+                               EMT_MEMBER(Point, visible),
+                               EMT_MEMBER(Point, x),
+                               EMT_MEMBER(Point, y)> {};
 
 struct Measurement {
     std::uint16_t channel; // followed by padding, but only in memory
