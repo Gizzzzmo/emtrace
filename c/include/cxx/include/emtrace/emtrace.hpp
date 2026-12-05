@@ -2093,7 +2093,6 @@ struct Sink<std::vector<unsigned char>&> {
             // data may be null (e.g. for an empty vector), which memcpy doesn't accept
             return std::nullopt;
         }
-        buffer.reserve(std::max(buffer.size() + size, buffer.size() * 2));
         buffer.resize(buffer.size() + size);
         std::memcpy(buffer.data() + buffer.size() - size, data, size);
 
