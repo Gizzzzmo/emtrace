@@ -92,10 +92,7 @@ inline auto payload(const Bytes& record) -> Bytes {
 
 /// The pointer at the start of a record
 inline auto pointer_of(const Bytes& record) -> Bytes {
-    return {
-        record.begin(),
-        record.begin() + static_cast<std::ptrdiff_t>(pointer_len(record))
-    };
+    return {record.begin(), record.begin() + static_cast<std::ptrdiff_t>(pointer_len(record))};
 }
 
 } // namespace cxxtest

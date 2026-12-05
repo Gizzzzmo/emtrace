@@ -96,8 +96,7 @@ CXX_TEST(change_ptr_defaults_to_a_mgic_delta_pointer) {
 
     const emt_ptr_t target = emt_ptr_t{0xABCDEF00U} >> 8;
     const emt_ptr_t base = reinterpret_cast<emt_ptr_t>(&::g_emt_default_magic) >> 8;
-    const emt_ptr_t expected =
-        target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
+    const emt_ptr_t expected = target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
 
     Bytes expected_bytes;
     emt_ptr_t value = expected;
@@ -112,8 +111,7 @@ CXX_TEST(change_ptr_defaults_to_a_mgic_delta_pointer) {
 
     CXX_CHECK_EQ(sink.inner, expected_bytes);
     static_assert(
-        emt::Sink<emt::ChangePtr<3, 8, Bytes>&>::ptr_encoding_id ==
-        EMT_PTR_ENCODING_MGIC_DELTA
+        emt::Sink<emt::ChangePtr<3, 8, Bytes>&>::ptr_encoding_id == EMT_PTR_ENCODING_MGIC_DELTA
     );
 }
 
@@ -166,8 +164,8 @@ CXX_TEST(magic_record_is_derived_from_the_sink) {
         static_assert(record.meta[35] == EMT_DEFAULT_PTR_ENCODING);
     }
     {
-        constexpr emt_magic_t record = emt::make_magic_record<
-            emt::ChangePtr<2, 10, emt::Cobs<>, EMT_PTR_ENCODING_ABSOLUTE>>();
+        constexpr emt_magic_t record =
+            emt::make_magic_record<emt::ChangePtr<2, 10, emt::Cobs<>, EMT_PTR_ENCODING_ABSOLUTE>>();
         static_assert(record.meta[32] == 2);
         static_assert(record.meta[33] == 10);
         static_assert(record.meta[34] == EMT_ENCODING_COBS);

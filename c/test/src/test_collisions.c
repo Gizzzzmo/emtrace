@@ -10,7 +10,7 @@
 #include <string.h>
 
 /// Test that creating macros / other kinds of objects with identifiers VAL, ARR, SLC, etc.
-/// don't prevent TRACE macros from working 
+/// don't prevent TRACE macros from working
 
 #define NAIVE_TRACE_F(buffer, formatter, fmt, ...)                                                 \
     EMT_TRACE_F(                                                                                   \

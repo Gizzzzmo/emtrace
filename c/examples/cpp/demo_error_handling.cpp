@@ -55,8 +55,7 @@ struct emt::Sink<StaticBuffer&> {
         const emt_ptr_t target = reinterpret_cast<emt_ptr_t>(record) >> alignment_power;
         const emt_ptr_t base =
             reinterpret_cast<emt_ptr_t>(&::g_emt_default_magic) >> alignment_power;
-        emt_ptr_t value =
-            target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
+        emt_ptr_t value = target >= base ? (target - base) << 1 : (((base - target) << 1) - 1);
 
         std::array<unsigned char, sizeof(emt_ptr_t) * 2> bytes{};
         emt_size_t length = 0;

@@ -25,8 +25,8 @@ static void begin(const void* info, size_t total_size, int connfd) {
 }
 #define SERIALIZE_POINTER(ptr, out_fn, connfd)                                                     \
     emt_out_pointer(                                                                               \
-        ptr, &magic, sizeof(emt_ptr_t), 0, EMT_PTR_ENCODING_MGIC_DELTA, out_void,                   \
-        (void*) (intptr_t) (connfd)                                                                 \
+        ptr, &magic, sizeof(emt_ptr_t), 0, EMT_PTR_ENCODING_MGIC_DELTA, out_void,                  \
+        (void*) (intptr_t) (connfd)                                                                \
     );
 
 #define DUMMY(x, y, z) ((void) 0)
@@ -87,9 +87,8 @@ int main(void) {
             printf("server accept the client...\n");
         }
 
-        EMT_DEFAULT_SEC_ATTR static emt_magic_t magic = EMT_MAGIC(
-            EMT_ENCODING_NONE, sizeof(emt_ptr_t), 0, EMT_PTR_ENCODING_MGIC_DELTA
-        );
+        EMT_DEFAULT_SEC_ATTR static emt_magic_t magic =
+            EMT_MAGIC(EMT_ENCODING_NONE, sizeof(emt_ptr_t), 0, EMT_PTR_ENCODING_MGIC_DELTA);
 
         int x = 1;
         int y = 2;
