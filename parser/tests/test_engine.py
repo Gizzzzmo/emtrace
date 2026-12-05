@@ -528,7 +528,7 @@ def test_structs_and_dicts(tmp_path: Path):
     )
     report, out, _ = run(tmp_path, section, raw_stream(section, event))
     assert report.ok, report.errors
-    assert out == "3/-4 {'x': 3, 'y': -4} a=1, b=2\n"
+    assert out == "3/-4 {x: 3, y: -4} a=1, b=2\n"
 
 
 def test_json_export_round_trip(tmp_path: Path):

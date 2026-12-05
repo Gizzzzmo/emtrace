@@ -14,6 +14,11 @@ support these format specs:
 
 Fields of a ``MyDict`` are accessible in format strings with ``{0.name}`` or
 ``{0[name]}``, elements of a ``MyList`` with ``{0[index]}``.
+
+Without a format spec, a ``MyDict`` is rendered like a Python dict, but string
+keys that contain no whitespace, control characters, or any of ``'``, ``"``,
+``,``, ``:``, or ``\\`` are not quoted. ``repr`` keeps the Python-style quoting,
+and ``#`` pretty-printing uses the same key style as the default rendering.
 """
 
 from __future__ import annotations
@@ -81,6 +86,9 @@ class Char:
 _PRETTY_SPEC = re.compile(r"#(\d*)")
 _DEFAULT_INDENT = 4
 
+#: Characters that make a bare key ambiguous in the default rendering.
+_UNSAFE_KEY_CHARS = frozenset("'\",:\\")
+
 
 def _pretty_indent(format_spec: str) -> int | None:
     """The indentation of a pretty-printing format spec, or None for other specs."""
@@ -90,11 +98,43 @@ def _pretty_indent(format_spec: str) -> int | None:
     return int(match[1]) if match[1] else _DEFAULT_INDENT
 
 
+def _format_key(key: Any) -> str:
+    """Render *key* without quotes unless that would make it ambiguous."""
+    if (
+        isinstance(key, str)
+        and key
+        and key.isprintable()
+        and not any(c.isspace() for c in key)
+        and _UNSAFE_KEY_CHARS.isdisjoint(key)
+    ):
+        return key
+    return repr(key)
+
+
+def _format_default(value: Any) -> str:
+    """Render *value* like its ``repr``, but with readable ``MyDict`` keys."""
+    if isinstance(value, MyDict):
+        entries = ", ".join(
+            f"{_format_key(key)}: {_format_default(item)}"
+            for key, item in value._fields.items()
+        )
+        return "{" + entries + "}"
+    if isinstance(value, MyList):
+        return "[" + ", ".join(_format_default(item) for item in value.list) + "]"
+    if isinstance(value, tuple):
+        items = [_format_default(item) for item in value]
+        if len(items) == 1:
+            items[0] += ","
+        return "(" + ", ".join(items) + ")"
+    return repr(value)
+
+
 def pretty(value: Any, indent: int = _DEFAULT_INDENT, level: int = 0) -> str:
-    """Render *value* like its ``repr``, with containers spread over multiple lines."""
+    """Render *value* like its ``repr``, with readable keys and multiple lines."""
     if isinstance(value, MyDict):
         items = [
-            f"{k!r}: {pretty(v, indent, level + 1)}" for k, v in value._fields.items()
+            f"{_format_key(k)}: {pretty(v, indent, level + 1)}"
+            for k, v in value._fields.items()
         ]
         return _pretty_container("{", items, "}", indent, level)
     if isinstance(value, MyList):
@@ -125,7 +165,13 @@ class MyList[T]:
         self.list: list[T] = list_arg
 
     @override
+    def __str__(self) -> str:
+        return _format_default(self)
+
+    @override
     def __format__(self, format_spec: str, /) -> str:
+        if not format_spec:
+            return _format_default(self)
         indent = _pretty_indent(format_spec)
         if indent is not None:
             return pretty(self, indent)
@@ -204,9 +250,13 @@ class MyDict:
         return repr(self._fields)
 
     @override
+    def __str__(self) -> str:
+        return _format_default(self)
+
+    @override
     def __format__(self, format_spec: str, /) -> str:
         if not format_spec:
-            return repr(self)
+            return _format_default(self)
         indent = _pretty_indent(format_spec)
         if indent is not None:
             return pretty(self, indent)

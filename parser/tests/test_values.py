@@ -13,13 +13,43 @@ def point(x: int = 1, y: int = -2) -> MyDict:
     return MyDict({"x": x, "y": y})
 
 
-def test_default_rendering_is_python_style():
+def test_default_rendering_and_repr():
     value = MyDict({"name": "a", "xs": MyList([1, 2]), "p": point()})
-    expected = "{'name': 'a', 'xs': [1, 2], 'p': {'x': 1, 'y': -2}}"
-    assert repr(value) == expected
-    assert str(value) == expected
-    assert f"{value}" == expected
-    assert c_formatter("%s", [value]) == expected
+    rendered = "{name: 'a', xs: [1, 2], p: {x: 1, y: -2}}"
+    python_repr = "{'name': 'a', 'xs': [1, 2], 'p': {'x': 1, 'y': -2}}"
+    assert repr(value) == python_repr
+    assert str(value) == rendered
+    assert f"{value}" == rendered
+    assert c_formatter("%s", [value]) == rendered
+
+
+def test_default_keys_are_quoted_when_ambiguous():
+    value = MyDict(
+        {
+            "plain": 1,
+            "with space": 2,
+            "with\tcontrol": 3,
+            "with'quote": 4,
+            'with"quote': 5,
+            "with,comma": 6,
+            "with:colon": 7,
+            "with\\backslash": 8,
+            "": 9,
+            2: 10,
+        }
+    )
+    assert f"{value}" == (
+        "{plain: 1, 'with space': 2, 'with\\tcontrol': 3, \"with'quote\": 4, "
+        "'with\"quote': 5, 'with,comma': 6, 'with:colon': 7, "
+        "'with\\\\backslash': 8, '': 9, 2: 10}"
+    )
+
+
+def test_default_rendering_uses_bare_keys_inside_containers():
+    value = MyList([point(), MyList([point(3, 4)])])
+    assert f"{value}" == "[{x: 1, y: -2}, [{x: 3, y: 4}]]"
+    assert str(value) == "[{x: 1, y: -2}, [{x: 3, y: 4}]]"
+    assert repr(value) == "[{'x': 1, 'y': -2}, [{'x': 3, 'y': 4}]]"
 
 
 def test_field_access_in_format_strings():
@@ -106,29 +136,34 @@ def test_pretty_printing():
     )
     assert f"{value:#}" == (
         "{\n"
-        "    'name': 'a',\n"
-        "    'xs': [\n"
+        "    name: 'a',\n"
+        "    xs: [\n"
         "        1,\n"
         "        2\n"
         "    ],\n"
-        "    'p': {\n"
-        "        'x': 1,\n"
-        "        'y': -2\n"
+        "    p: {\n"
+        "        x: 1,\n"
+        "        y: -2\n"
         "    },\n"
-        "    'empty': {},\n"
-        "    'none': [],\n"
-        "    'pair': (\n"
+        "    empty: {},\n"
+        "    none: [],\n"
+        "    pair: (\n"
         "        1,\n"
         "        'b'\n"
         "    ),\n"
-        "    'single': (\n"
+        "    single: (\n"
         "        char(0x63),\n"
         "    )\n"
         "}"
     )
-    assert f"{MyList([point()]):#2}" == "[\n  {\n    'x': 1,\n    'y': -2\n  }\n]"
-    assert f"{point():#0}" == "{\n'x': 1,\n'y': -2\n}"
+    assert f"{MyList([point()]):#2}" == "[\n  {\n    x: 1,\n    y: -2\n  }\n]"
+    assert f"{point():#0}" == "{\nx: 1,\ny: -2\n}"
     assert pretty(5) == "5"
+
+
+def test_pretty_uses_default_key_quoting():
+    value = MyDict({"ok": 1, "no:pe": 2})
+    assert f"{value:#}" == "{\n    ok: 1,\n    'no:pe': 2\n}"
 
 
 def test_chars_compare_and_hash_by_value():
