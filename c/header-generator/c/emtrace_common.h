@@ -121,6 +121,10 @@ typedef struct {
 #define EMT_DEFAULT_PTR_ENCODING EMT_PTR_ENCODING_MGIC_DELTA
 #endif
 
+#ifndef EMT_DEFAULT_PTR_WIDTH
+#define EMT_DEFAULT_PTR_WIDTH 3
+#endif
+
 /// Writes an unsigned LEB128 varint through *out*.
 static inline void emt_out_varint(
     emt_ptr_t value,

@@ -49,7 +49,7 @@ The library currently consists of a single header. Simply download it from
 ```c
 #include <emtrace/emtrace.h>
 
-EMTRACE_MAGIC(3);
+EMTRACE_MAGIC();
 
 int main(void) {
     // On Windows only also call this

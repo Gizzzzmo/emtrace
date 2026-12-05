@@ -1,7 +1,7 @@
 #include "emtrace/emtrace.h"
 #include <thread>
 
-EMTRACE_MAGIC(3);
+EMTRACE_MAGIC();
 
 auto main() -> int {
     auto work = []() -> void {

@@ -11,9 +11,9 @@ EXPECT_OUTPUT(
 );
 
 #ifdef TEST_COBS
-EMTRACE_MAGIC_COBS(3);
+EMTRACE_MAGIC_COBS();
 #else
-EMTRACE_MAGIC(3);
+EMTRACE_MAGIC();
 #endif
 
 int main(void) {

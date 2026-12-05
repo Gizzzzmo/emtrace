@@ -30,7 +30,7 @@ EXPECT_OUTPUT(
     "C executable: goodbye\n"
 );
 
-EMTRACE_MAGIC(3);
+EMTRACE_MAGIC();
 
 int main(void) {
 #ifdef _WIN32

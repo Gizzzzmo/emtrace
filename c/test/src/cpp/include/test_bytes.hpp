@@ -14,7 +14,7 @@
 namespace cxxtest {
 
 /// Width of the pointer used by the explicit absolute test sinks in this test suite.
-inline constexpr std::size_t ptr_width = emt::default_ptr_width;
+inline constexpr std::size_t ptr_width = EMT_DEFAULT_PTR_WIDTH;
 
 /// The object representation of a value
 template <typename T>

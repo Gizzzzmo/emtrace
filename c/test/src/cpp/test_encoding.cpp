@@ -152,14 +152,14 @@ CXX_TEST(magic_record_describes_the_stream) {
 CXX_TEST(magic_record_is_derived_from_the_sink) {
     {
         constexpr emt_magic_t record = emt::make_magic_record<emt::StdoutSink>();
-        static_assert(record.meta[32] == emt::default_ptr_width);
+        static_assert(record.meta[32] == EMT_DEFAULT_PTR_WIDTH);
         static_assert(record.meta[33] == EMT_DEFAULT_ALIGNMENT_POWER);
         static_assert(record.meta[34] == EMT_ENCODING_NONE);
         static_assert(record.meta[35] == EMT_DEFAULT_PTR_ENCODING);
     }
     {
         constexpr emt_magic_t record = emt::make_magic_record<emt::Cobs<>>();
-        static_assert(record.meta[32] == emt::default_ptr_width);
+        static_assert(record.meta[32] == EMT_DEFAULT_PTR_WIDTH);
         static_assert(record.meta[34] == EMT_ENCODING_COBS);
         static_assert(record.meta[35] == EMT_DEFAULT_PTR_ENCODING);
     }

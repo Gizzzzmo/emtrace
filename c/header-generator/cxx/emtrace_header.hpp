@@ -206,8 +206,6 @@ concept IsSink = requires(T t, Sink<T> sink_impl, const void* ptr, emt_size_t si
     std::integral_constant<unsigned char, Sink<T>::ptr_encoding_id>{};
 };
 
-inline constexpr emt_size_t default_ptr_width = 3;
-
 namespace internal {
 
 template <typename SI>
@@ -273,7 +271,7 @@ template <>
 struct Sink<StdoutSink&> {
     using Error = Infallible;
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
-    static constexpr emt_size_t ptr_width = default_ptr_width;
+    static constexpr emt_size_t ptr_width = EMT_DEFAULT_PTR_WIDTH;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
     static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
@@ -306,7 +304,7 @@ template <>
 struct Sink<std::ostream&> {
     using Error = Infallible;
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
-    static constexpr emt_size_t ptr_width = default_ptr_width;
+    static constexpr emt_size_t ptr_width = EMT_DEFAULT_PTR_WIDTH;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
     static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
@@ -1754,7 +1752,7 @@ struct Sink<std::vector<unsigned char>&> {
     std::vector<unsigned char>& buffer;
     using Error = Infallible;
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
-    static constexpr emt_size_t ptr_width = default_ptr_width;
+    static constexpr emt_size_t ptr_width = EMT_DEFAULT_PTR_WIDTH;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
     static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
 
@@ -2081,7 +2079,7 @@ template <typename S>
 }
 
 static_assert(make_magic_record().record_size == sizeof(emt_magic_t));
-static_assert(make_magic_record().meta[32] == default_ptr_width);
+static_assert(make_magic_record().meta[32] == EMT_DEFAULT_PTR_WIDTH);
 static_assert(make_magic_record().meta[33] == EMT_DEFAULT_ALIGNMENT_POWER);
 static_assert(make_magic_record().meta[34] == EMT_ENCODING_NONE);
 static_assert(make_magic_record().meta[35] == EMT_DEFAULT_PTR_ENCODING);

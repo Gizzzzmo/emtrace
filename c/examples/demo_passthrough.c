@@ -9,7 +9,7 @@
 // Null bytes in passed-through output need to be escaped with an additionally null-byte,
 // although that shouldn't be a concern with text-based output.
 
-EMTRACE_MAGIC_COBS_PASSTHROUGH(3);
+EMTRACE_MAGIC_COBS_PASSTHROUGH();
 
 static int run(void) {
 #ifdef _WIN32

@@ -4,7 +4,7 @@
 
 static void bar(void) { EMTRACE("YAY\n"); }
 
-EMTRACE_MAGIC(3);
+EMTRACE_MAGIC();
 
 int main(void) {
 #ifdef _WIN32

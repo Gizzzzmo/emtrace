@@ -538,8 +538,7 @@ static inline void emt_serialize_varint(
 #define EMT_FILE_COBS_PASSTHROUGH(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)           \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
-    /* NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration) */                           \
-    static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
+    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
@@ -554,43 +553,7 @@ static inline void emt_serialize_varint(
     ) {                                                                                            \
         (void) extra_arg;                                                                          \
         emt_out_pointer(                                                                           \
-            ptr, &g_emt_default_magic, sizeof(emt_ptr_bytes), alignment_power,                     \
-            g_emt_default_magic.meta[35], out, extra_arg                                           \
-        );                                                                                         \
-    }                                                                                              \
-    void emt_default_out(const void* data, emt_size_t total_size, void* extra_arg) {               \
-        (void) extra_arg; /* unused */                                                             \
-        emt_cobs_encode(data, total_size, &emt_cobs_state, emt_out_file_wrapper, (fp));            \
-    }                                                                                              \
-    void emt_default_finish(const void* info, emt_size_t total_size, void* extra_arg) {            \
-        (void) extra_arg; /* unused */                                                             \
-        emt_cobs_finalize(&emt_cobs_state, emt_out_file_wrapper, (fp));                            \
-        EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
-        emt_record_in_flight = 0;                                                                  \
-    }                                                                                              \
-    attrs emt_magic_t g_emt_default_magic = EMT_MAGIC(                                             \
-        EMT_ENCODING_COBS_PASSTHROUGH, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding        \
-    )
-
-#define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                       \
-    static emt_cobs_state_t emt_cobs_state;                                                        \
-    static int emt_record_in_flight;                                                               \
-    /* NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration) */                           \
-    static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
-    void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
-        (void) extra_arg; /* unused */                                                             \
-        assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
-        emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
-        emt_cobs_init(&emt_cobs_state);                                                            \
-    }                                                                                              \
-    void emt_default_serialize_pointer(                                                            \
-        const void* ptr, void (*out)(const void* data, emt_size_t size, void* extra_arg),          \
-        void* extra_arg                                                                            \
-    ) {                                                                                            \
-        (void) extra_arg;                                                                          \
-        emt_out_pointer(                                                                           \
-            ptr, &g_emt_default_magic, sizeof(emt_ptr_bytes), alignment_power,                     \
+            ptr, &g_emt_default_magic, emt_ptr_len_, alignment_power,                              \
             g_emt_default_magic.meta[35], out, extra_arg                                           \
         );                                                                                         \
     }                                                                                              \
@@ -605,12 +568,45 @@ static inline void emt_serialize_varint(
         emt_record_in_flight = 0;                                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic =                                                        \
-        EMT_MAGIC(EMT_ENCODING_COBS, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding)
+        EMT_MAGIC(EMT_ENCODING_COBS_PASSTHROUGH, emt_ptr_len_, alignment_power, ptr_encoding)
+
+#define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                       \
+    static emt_cobs_state_t emt_cobs_state;                                                        \
+    static int emt_record_in_flight;                                                               \
+    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
+    void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
+        (void) extra_arg; /* unused */                                                             \
+        assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
+        emt_record_in_flight = 1;                                                                  \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
+        emt_cobs_init(&emt_cobs_state);                                                            \
+    }                                                                                              \
+    void emt_default_serialize_pointer(                                                            \
+        const void* ptr, void (*out)(const void* data, emt_size_t size, void* extra_arg),          \
+        void* extra_arg                                                                            \
+    ) {                                                                                            \
+        (void) extra_arg;                                                                          \
+        emt_out_pointer(                                                                           \
+            ptr, &g_emt_default_magic, emt_ptr_len_, alignment_power,                              \
+            g_emt_default_magic.meta[35], out, extra_arg                                           \
+        );                                                                                         \
+    }                                                                                              \
+    void emt_default_out(const void* data, emt_size_t total_size, void* extra_arg) {               \
+        (void) extra_arg; /* unused */                                                             \
+        emt_cobs_encode(data, total_size, &emt_cobs_state, emt_out_file_wrapper, (fp));            \
+    }                                                                                              \
+    void emt_default_finish(const void* info, emt_size_t total_size, void* extra_arg) {            \
+        (void) extra_arg; /* unused */                                                             \
+        emt_cobs_finalize(&emt_cobs_state, emt_out_file_wrapper, (fp));                            \
+        EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
+        emt_record_in_flight = 0;                                                                  \
+    }                                                                                              \
+    attrs emt_magic_t g_emt_default_magic =                                                        \
+        EMT_MAGIC(EMT_ENCODING_COBS, emt_ptr_len_, alignment_power, ptr_encoding)
 
 #define EMT_FILE(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                            \
     static int emt_record_in_flight;                                                               \
-    /* NOLINTNEXTLINE(clang-diagnostic-unneeded-internal-declaration) */                           \
-    static unsigned char emt_ptr_bytes[emt_ptr_len];                                               \
+    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) info;                                                                               \
         (void) total_size;                                                                         \
@@ -625,7 +621,7 @@ static inline void emt_serialize_varint(
     ) {                                                                                            \
         (void) extra_arg;                                                                          \
         emt_out_pointer(                                                                           \
-            ptr, &g_emt_default_magic, sizeof(emt_ptr_bytes), alignment_power,                     \
+            ptr, &g_emt_default_magic, emt_ptr_len_, alignment_power,                              \
             g_emt_default_magic.meta[35], out, extra_arg                                           \
         );                                                                                         \
     }                                                                                              \
@@ -641,7 +637,7 @@ static inline void emt_serialize_varint(
         emt_record_in_flight = 0;                                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic =                                                        \
-        EMT_MAGIC(EMT_ENCODING_NONE, sizeof(emt_ptr_bytes), alignment_power, ptr_encoding)
+        EMT_MAGIC(EMT_ENCODING_NONE, emt_ptr_len_, alignment_power, ptr_encoding)
 
 #endif // EMT_FLOCK_FILE && EMT_FUNLOCK_FILE
 
@@ -672,30 +668,30 @@ static inline void emt_serialize_varint(
     )
 
 #ifdef EMT_FILE
-#define EMTRACE_MAGIC(emt_ptr_len)                                                                 \
+#define EMTRACE_MAGIC()                                                                            \
     EMT_FILE(                                                                                      \
-        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING,      \
-        stdout                                                                                     \
+        EMT_DEFAULT_ATTR, EMT_DEFAULT_PTR_WIDTH, EMT_DEFAULT_ALIGNMENT_POWER,                      \
+        EMT_DEFAULT_PTR_ENCODING, stdout                                                           \
     )
 #define EMTRACE_MAGIC_PTR(emt_ptr_len, ptr_encoding)                                               \
     EMT_FILE(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, ptr_encoding, stdout)
 #endif
 
 #ifdef EMT_FILE_COBS
-#define EMTRACE_MAGIC_COBS(emt_ptr_len)                                                            \
+#define EMTRACE_MAGIC_COBS()                                                                       \
     EMT_FILE_COBS(                                                                                 \
-        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING,      \
-        stdout                                                                                     \
+        EMT_DEFAULT_ATTR, EMT_DEFAULT_PTR_WIDTH, EMT_DEFAULT_ALIGNMENT_POWER,                      \
+        EMT_DEFAULT_PTR_ENCODING, stdout                                                           \
     )
 #define EMTRACE_MAGIC_COBS_PTR(emt_ptr_len, ptr_encoding)                                          \
     EMT_FILE_COBS(EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, ptr_encoding, stdout)
 #endif
 
 #ifdef EMT_FILE_COBS_PASSTHROUGH
-#define EMTRACE_MAGIC_COBS_PASSTHROUGH(emt_ptr_len)                                                \
+#define EMTRACE_MAGIC_COBS_PASSTHROUGH()                                                           \
     EMT_FILE_COBS_PASSTHROUGH(                                                                     \
-        EMT_DEFAULT_ATTR, emt_ptr_len, EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING,      \
-        stdout                                                                                     \
+        EMT_DEFAULT_ATTR, EMT_DEFAULT_PTR_WIDTH, EMT_DEFAULT_ALIGNMENT_POWER,                      \
+        EMT_DEFAULT_PTR_ENCODING, stdout                                                           \
     )
 #define EMTRACE_MAGIC_COBS_PASSTHROUGH_PTR(emt_ptr_len, ptr_encoding)                              \
     EMT_FILE_COBS_PASSTHROUGH(                                                                     \

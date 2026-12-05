@@ -32,7 +32,7 @@ template <>
 struct emt::Sink<cxxtest::RecordingSink&> {
     using Error = cxxtest::CapacityError;
     static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
-    static constexpr emt_size_t ptr_width = emt::default_ptr_width;
+    static constexpr emt_size_t ptr_width = EMT_DEFAULT_PTR_WIDTH;
     static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
     static constexpr unsigned char ptr_encoding_id = EMT_PTR_ENCODING_ABSOLUTE;
 
