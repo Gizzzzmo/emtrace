@@ -118,8 +118,8 @@ pre {
 }
 
 pre > code {
-    font-size: 0.875rem;
-    line-height: 1.45;
+    font-size: 0.65em;
+    line-height: 1;
 }
 
 blockquote {
