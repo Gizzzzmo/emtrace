@@ -162,7 +162,9 @@ CPP_HEADER_PATH = (Path(__file__).parent / "cxx/emtrace_header.hpp").resolve()
 ROOT = Path(__file__).parent.parent.parent.resolve()
 
 
-def write_common(output, version: tuple[int, int, int], nolint_errors: str):
+def write_common(
+    output: TextIOWrapper, version: tuple[int, int, int], nolint_errors: str
+) -> None:
     major, minor, patch = version
     _ = output.write("#ifdef EMTRACE_COMMON\n")
     _ = output.write(

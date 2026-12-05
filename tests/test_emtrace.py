@@ -489,6 +489,7 @@ def test_nonload_on_executable(executable_path_str: str):
         parsed = lief.ELF.parse(copy_path)
         assert parsed is not None
         sec = parsed.get_section(".emtrace")
+        assert sec is not None
         assert not sec.has(lief.ELF.Section.FLAGS.ALLOC)
         assert int(sec.virtual_address) == 0
 
