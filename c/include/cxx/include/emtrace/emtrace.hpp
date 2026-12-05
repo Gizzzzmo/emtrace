@@ -334,6 +334,12 @@ enum : emt_size_t {
 #include <variant>
 #include <vector>
 
+#ifdef EMT_SINGLE_THREADED
+#define EMT_THREAD_LOCAL
+#else
+#define EMT_THREAD_LOCAL thread_local
+#endif
+
 // NOLINTBEGIN(readability-named-parameter)
 namespace emt {
 
@@ -2204,9 +2210,8 @@ struct GlobalSink<S, get_sink> {
     }
 
 private:
-    alignas(
-        SinkImpl
-    ) static thread_local constinit std::array<unsigned char, sizeof(SinkImpl)> sink_impl_slot;
+    alignas(SinkImpl) static EMT_THREAD_LOCAL
+        constinit std::array<unsigned char, sizeof(SinkImpl)> sink_impl_slot;
 };
 
 template <typename S, S (*get_sink)(void)>
@@ -2265,9 +2270,8 @@ struct GlobalSink<S, get_sink> {
     }
 
 private:
-    alignas(
-        SinkImpl
-    ) static thread_local constinit std::array<unsigned char, sizeof(SinkImpl)> sink_impl_slot;
+    alignas(SinkImpl) static EMT_THREAD_LOCAL
+        constinit std::array<unsigned char, sizeof(SinkImpl)> sink_impl_slot;
 };
 
 struct MagicRecordConfig {
@@ -2449,8 +2453,8 @@ inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
         ::emt::impl::cfg.sink                                                                                              \
     };                                                                                                                     \
     template <>                                                                                                            \
-    [[maybe_unused]] std::array<unsigned char, sizeof(::emt::impl::SinkImplType)> thread_local ::                          \
-        emt::impl::GlobalSinkType::sink_impl_slot{};                                                                       \
+    [[maybe_unused]] std::array<unsigned char, sizeof(::emt::impl::SinkImplType)>                                          \
+        EMT_THREAD_LOCAL ::emt::impl::GlobalSinkType::sink_impl_slot{};                                                    \
                                                                                                                            \
     auto emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) -> void {                             \
         ::emt::impl::GlobalSinkType::begin(info, total_size, extra_arg);                                                   \
