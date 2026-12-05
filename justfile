@@ -29,6 +29,7 @@ gen-header *ARGS:
 alias genh := gen-header
 
 check-headers:
+    mkdir -p c/build
     python ./c/header-generator/build_macro.py ./c/build/comp.h
     python ./c/header-generator/build_macro.py --cpp ./c/build/comp.hpp
     diff ./c/include/c/include/emtrace/emtrace.h ./c/build/comp.h
@@ -167,32 +168,27 @@ switch PROFILE TYPE='':
 list:
     @{{SWITCH_PROFILE}}
 
-publish_crates: (cargo "publish")
+# Tag and push <TAG_PREFIX><version>, with <version> read from VERSION_FILE
+# Details see ./scripts/pre_release.py
+release_tag TAG_PREFIX VERSION_FILE MESSAGE *ARGS:
+    @python scripts/pre_release.py --version-file {{VERSION_FILE}} \
+        --tag-prefix {{TAG_PREFIX}} --message "{{MESSAGE}}" {{ARGS}}
 
-publish_pypi: (twine "upload" "parser/dist/*")
+# Publish the Rust crate to crates.io, tagged rust_v<version>
+publish_crates: (release_tag "rust_v" "rust/Cargo.toml" "emtrace Rust crate v{version}") (cargo "publish")
+
+# Publish the parser to PyPI, tagged parser_v<version>
+publish_pypi: (release_tag "parser_v" "parser/emtrace/_version.py" "emtrace parser v{version}" "--dist-dir" "parser/dist") (twine "upload" "dist/*")
 
 # Create the GitHub release publishing the C and C++ single-header files for the
-# version in c/VERSION (tag: c_v<version>). Regenerates and verifies the headers
-# first. Extra ARGS are passed through to `gh release create` (e.g. --draft).
-# Needs an authenticated gh: `gh auth login`. If the release already exists, use
-# `gh release upload <tag> <file> --clobber` to replace its assets.
-[no-cd]
+# version in c/VERSION (tag: c_v<version>).
 publish_headers *ARGS: check-headers
     #!/bin/sh
     set -eu
-    version="$(cat c/VERSION)"
+    version="$(python scripts/pre_release.py --version-file c/VERSION \
+        --tag-prefix c_v --message 'emtrace C/C++ headers v{version}')"
     tag="c_v$version"
     name="emtrace-c-$version"
-
-    if [ -n "$(git status --porcelain c/include)" ]; then
-        echo "c/include is dirty: commit the regenerated headers first" >&2
-        exit 1
-    fi
-
-    # tag HEAD locally (idempotent) and publish the tag
-    git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
-        git tag -a "$tag" -m "emtrace C/C++ headers v$version"
-    git push origin "$tag"
 
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
@@ -236,23 +232,16 @@ alias docs := render_docs
 
 # Publish the documentation in docs/ as a GitHub release (tag docs_v<version>;
 # assets trace_format.md and trace_format.pdf) and to the project's GitHub Pages
-[no-cd]
+# site.
 publish_docs *ARGS: render_docs
     #!/bin/sh
     set -eu
-    version="$(cat docs/VERSION)"
-    tag="docs_v$version"
 
-    if [ -n "$(git status --porcelain docs/)" ]; then
-        echo "docs/ is dirty: commit the documentation first" >&2
-        exit 1
-    fi
     mdformat --check docs/*.md
 
-    # tag HEAD locally (idempotent) and publish the tag
-    git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
-        git tag -a "$tag" -m "emtrace documentation v$version"
-    git push origin "$tag"
+    version="$(python scripts/pre_release.py --version-file docs/VERSION \
+        --tag-prefix docs_v --message 'emtrace documentation v{version}')"
+    tag="docs_v$version"
 
     gh release create "$tag" \
         --verify-tag \
