@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Literal, NoReturn, override
 
 from ..errors import Issue
-from ..section.records import MAX_NESTING_DEPTH, TraceRecord
+from ..section.records import MAX_NESTING_DEPTH, FormattedRecord
 from ..section.type_tree import TypeNode
 from .cobs import MISSING_TERMINATOR_ERROR, cobs_decode
 
@@ -684,13 +684,16 @@ class FramedEvent:
     """The byte trees of all arguments of one event.
 
     ``data`` holds all bytes of the event read so far (starting with the
-    event's record pointer). When framing failed, ``error`` is set and
-    ``args`` contains the arguments that were framed before the failure.
+    packet header if any, followed by the record pointer and trace arguments).
+    When framing failed, ``error`` is set and ``args`` contains the arguments
+    that were framed before the failure. When a packet header is configured,
+    ``header`` holds the framed header arguments of the same event.
     """
 
     data: bytes
     args: list[ByteNode]
     error: FramingError | None = None
+    header: FramedEvent | None = None
 
 
 class _Framer:
@@ -903,7 +906,7 @@ def frame_value(
     return _Framer(reader, runtime_data_version, byteorder).node(node, 0)
 
 
-def frame_args(record: TraceRecord, reader: Reader) -> FramedEvent:
+def frame_args(record: FormattedRecord, reader: Reader) -> FramedEvent:
     """Frame all arguments of *record* from *reader* (never raises)."""
     framer = _Framer(reader, record.runtime_data_version, record.byteorder)
     args: list[ByteNode] = []

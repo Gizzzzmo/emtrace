@@ -15,6 +15,7 @@ from __future__ import annotations
 import sys
 from argparse import ArgumentParser, _SubParsersAction
 
+from ..section.loading import DEFAULT_META_SECTION
 from . import edit_cmds, read_cmds, run_cmd, version_cmd
 from .streams import dump_file
 
@@ -25,7 +26,7 @@ def _auto_int(value: str) -> int:
 
 
 def _add_input_args(sub: ArgumentParser) -> None:
-    """Add --format and --section-name to a subcommand parser."""
+    """Add --format, --section-name, --meta-section-name, and --meta-file."""
     _ = sub.add_argument(
         "input",
         help=(
@@ -48,6 +49,24 @@ def _add_input_args(sub: ArgumentParser) -> None:
         metavar="NAME",
         help="ELF/PE/MachO section name to read (default: .emtrace).",
     )
+    _ = sub.add_argument(
+        "--meta-section-name",
+        default=DEFAULT_META_SECTION,
+        metavar="NAME",
+        help=(
+            "ELF/PE/MachO metadata section name to read when present "
+            f"(default: {DEFAULT_META_SECTION})."
+        ),
+    )
+    _ = sub.add_argument(
+        "--meta-file",
+        default=None,
+        metavar="FILE",
+        help=(
+            "Raw binary file containing the .emtmeta section bytes "
+            "(for use with raw binary inputs)."
+        ),
+    )
 
 
 def _add_edit_args(sub: ArgumentParser) -> None:
@@ -61,6 +80,15 @@ def _add_edit_args(sub: ArgumentParser) -> None:
         default=".emtrace",
         metavar="NAME",
         help="Section to operate on (default: .emtrace).",
+    )
+    _ = sub.add_argument(
+        "--meta-section-name",
+        default=DEFAULT_META_SECTION,
+        metavar="NAME",
+        help=(
+            "Optional metadata section to also operate on when present "
+            f"(default: {DEFAULT_META_SECTION})."
+        ),
     )
     _ = sub.add_argument(
         "--output",
@@ -146,6 +174,35 @@ def build_parser() -> ArgumentParser:
         default=".emtrace",
         type=str,
         help="Specify which section of the elf file to read the format information from.",
+    )
+    _ = run_parser.add_argument(
+        "--meta-section-name",
+        default=DEFAULT_META_SECTION,
+        metavar="NAME",
+        help=(
+            "Specify which section to read global emtrace metadata from when present "
+            f"(default: {DEFAULT_META_SECTION})."
+        ),
+    )
+    _ = run_parser.add_argument(
+        "--meta-file",
+        default=None,
+        metavar="FILE",
+        help=(
+            "Raw binary file containing the .emtmeta section bytes "
+            "(for use with raw binary inputs)."
+        ),
+    )
+    _ = run_parser.add_argument(
+        "--packet-header",
+        default="line",
+        choices=["line", "always", "never"],
+        help=(
+            "When to prepend the formatted packet header (if configured): "
+            "'line' (default) only when starting on a fresh line, "
+            "'always' on every packet (even mid-line), or "
+            "'never' to suppress packet headers."
+        ),
     )
     _ = run_parser.add_argument(
         "--load-offset",
@@ -281,6 +338,15 @@ def build_parser() -> ArgumentParser:
         default=".emtrace",
         metavar="NAME",
         help="ELF/PE/MachO section name to inspect (default: .emtrace).",
+    )
+    _ = inspect_parser.add_argument(
+        "--meta-section-name",
+        default=DEFAULT_META_SECTION,
+        metavar="NAME",
+        help=(
+            "ELF/PE/MachO metadata section name to inspect when present "
+            f"(default: {DEFAULT_META_SECTION})."
+        ),
     )
     _ = inspect_parser.add_argument(
         "--debug-script",

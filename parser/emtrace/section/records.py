@@ -21,7 +21,7 @@ Every field read (and every pointed-to string) is additionally recorded as a
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn
@@ -40,10 +40,16 @@ FRAMING_SIZE = 14
 #: independently; a record is decodable when its major version matches a known
 #: one and its minor version is at least the known minor version.
 KNOWN_VERSIONS: dict[bytes, list[tuple[int, int]]] = {
-    b"MGIC": [(1, 0), (2, 0)],
+    b"MGIC": [(1, 0), (2, 0), (3, 0)],
     b"TRCE": [(1, 0), (2, 0), (3, 0)],
+    b"PHDR": [(1, 0)],
 }
 KNOWN_RECORD_TYPES: list[bytes] = list(KNOWN_VERSIONS)
+
+#: Record types that belong in the trace section (``.emtrace``).
+TRACE_SECTION_TYPES: frozenset[bytes] = frozenset({b"MGIC", b"TRCE"})
+#: Record types that belong in the metadata section (``.emtmeta``).
+META_SECTION_TYPES: frozenset[bytes] = frozenset({b"PHDR"})
 
 #: Versions of the runtime data format (the bytes emitted per trace event).
 KNOWN_RUNTIME_DATA_VERSIONS: list[tuple[int, int]] = [(1, 0), (2, 0), (3, 0)]
@@ -57,6 +63,12 @@ MGIC_V1_PAYLOAD_SIZE = 35
 #: magic constant + sizeof(emt_ptr_t) + alignment power + encoding id +
 #: pointer encoding id.
 MGIC_V2_PAYLOAD_SIZE = 36
+#: v2 payload + flags bitmask.
+MGIC_V3_PAYLOAD_SIZE = 37
+
+#: MGIC v3 flags bitmask bits.
+MGIC_FLAG_PACKET_HEADER = 1 << 0
+KNOWN_MGIC_FLAGS = MGIC_FLAG_PACKET_HEADER
 
 VALID_ENCODING_IDS = (0, 1, 2)
 
@@ -175,6 +187,12 @@ class MgicRecord:
     alignment_power: int
     encoding_id: int
     ptr_encoding_id: int
+    flags: int = 0
+
+    @property
+    def has_packet_header(self) -> bool:
+        """Whether every runtime event starts with packet header arguments."""
+        return bool(self.flags & MGIC_FLAG_PACKET_HEADER)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -187,6 +205,7 @@ class MgicRecord:
             "alignment_power": self.alignment_power,
             "encoding_id": self.encoding_id,
             "ptr_encoding_id": self.ptr_encoding_id,
+            "flags": self.flags,
         }
 
     @staticmethod
@@ -205,6 +224,7 @@ class MgicRecord:
             alignment_power=int(data["alignment_power"]),
             encoding_id=int(data["encoding_id"]),
             ptr_encoding_id=int(data.get("ptr_encoding_id", PTR_ENCODING_CALIBRATED)),
+            flags=int(data.get("flags", 0)),
         )
 
 
@@ -262,6 +282,69 @@ class TraceRecord:
 
 
 @dataclass
+class PacketHeaderRecord:
+    """Parsed contents of a PHDR record: schema and format of a packet header."""
+
+    record_start: int
+    fmt_string: str
+    formatter: int
+    args: list[TypeNode]
+    file: str
+    line: int
+    version: tuple[int, int]
+    runtime_data_version: tuple[int, int]
+    byteorder: Byteorder
+    size_t_size: int
+
+    @property
+    def location(self) -> str:
+        return f"{self.file}:{self.line}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "record_start": self.record_start,
+            "fmt_string": self.fmt_string,
+            "formatter": self.formatter,
+            "file": self.file,
+            "line": self.line,
+            "version": list(self.version),
+            "runtime_data_version": list(self.runtime_data_version),
+            "byteorder": self.byteorder,
+            "size_t_size": self.size_t_size,
+            "args": [arg.to_dict() for arg in self.args],
+        }
+
+    @staticmethod
+    def from_dict(
+        data: dict[str, Any], record_start: int | None = None
+    ) -> PacketHeaderRecord:
+        byteorder = data["byteorder"]
+        if byteorder not in ("little", "big"):
+            raise ValueError(f"invalid byteorder {byteorder!r}")
+        major, minor = data["version"]
+        rt_major, rt_minor = data["runtime_data_version"]
+        start = (
+            int(data.get("record_start", 0)) if record_start is None else record_start
+        )
+        return PacketHeaderRecord(
+            record_start=start,
+            fmt_string=str(data["fmt_string"]),
+            formatter=int(data["formatter"]),
+            args=[TypeNode.from_dict(arg) for arg in data["args"]],
+            file=str(data["file"]),
+            line=int(data["line"]),
+            version=(int(major), int(minor)),
+            runtime_data_version=(int(rt_major), int(rt_minor)),
+            byteorder=byteorder,
+            size_t_size=int(data["size_t_size"]),
+        )
+
+
+#: Any record carrying a format string, formatter id, and typed arguments.
+FormattedRecord = TraceRecord | PacketHeaderRecord
+
+
+@dataclass
 class ParsedRecord:
     """The outcome of parsing the record starting at ``start``.
 
@@ -272,7 +355,7 @@ class ParsedRecord:
 
     start: int
     framing: Framing | None = None
-    value: MgicRecord | TraceRecord | None = None
+    value: MgicRecord | TraceRecord | PacketHeaderRecord | None = None
     issues: list[Issue] = field(default_factory=list)
     spans: list[Span] = field(default_factory=list)
 
@@ -582,7 +665,12 @@ def _parse_framing(data: bytes, offset: int, parsed: ParsedRecord) -> Framing | 
 def _parse_mgic(r: _RecordReader) -> MgicRecord:
     start = r.framing.payload_offset
     left = r.end - start
-    payload_size = MGIC_V1_PAYLOAD_SIZE if r.framing.major < 2 else MGIC_V2_PAYLOAD_SIZE
+    if r.framing.major < 2:
+        payload_size = MGIC_V1_PAYLOAD_SIZE
+    elif r.framing.major == 2:
+        payload_size = MGIC_V2_PAYLOAD_SIZE
+    else:
+        payload_size = MGIC_V3_PAYLOAD_SIZE
     if left < payload_size:
         r.fatal(
             f"payload truncated: {payload_size} bytes needed, {left} left in the "
@@ -604,6 +692,12 @@ def _parse_mgic(r: _RecordReader) -> MgicRecord:
     else:
         ptr_encoding_id = PTR_ENCODING_CALIBRATED
 
+    if r.framing.major >= 3:
+        flags = r.data[start + 36]
+        r.span(start + 36, start + 37, "flags", f"{flags:#x}")
+    else:
+        flags = 0
+
     if ptr_size == 0 and ptr_encoding_id != PTR_ENCODING_MGIC_DELTA:
         r.error("sizeof(emt_ptr_t) is 0", start + 32, 1)
     if alignment_power > MAX_ALIGNMENT_POWER:
@@ -624,6 +718,13 @@ def _parse_mgic(r: _RecordReader) -> MgicRecord:
             start + 35,
             1,
         )
+    unknown_flags = flags & ~KNOWN_MGIC_FLAGS
+    if r.framing.major >= 3 and unknown_flags:
+        r.error(
+            f"unknown flags={flags:#x} (unsupported flag bits {unknown_flags:#x})",
+            start + 36,
+            1,
+        )
     return MgicRecord(
         record_start=r.start,
         magic_offset=start,
@@ -634,6 +735,7 @@ def _parse_mgic(r: _RecordReader) -> MgicRecord:
         alignment_power=alignment_power,
         encoding_id=encoding_id,
         ptr_encoding_id=ptr_encoding_id,
+        flags=flags,
     )
 
 
@@ -709,9 +811,11 @@ def _parse_type_tree(
     return root
 
 
-def _parse_trce(r: _RecordReader, version: tuple[int, int]) -> TraceRecord:
+def _parse_formatted_payload(
+    r: _RecordReader, *, has_runtime_version: bool, has_padding: bool
+) -> tuple[str, int, list[TypeNode], str, int, tuple[int, int]]:
     runtime_version: tuple[int, int]
-    if version[0] >= 2:
+    if has_runtime_version:
         rt_pos = r.pos
         rt_major = r.size_t("runtime data major version")
         rt_minor = r.size_t("runtime data minor version")
@@ -737,14 +841,43 @@ def _parse_trce(r: _RecordReader, version: tuple[int, int]) -> TraceRecord:
             args.append(
                 _parse_type_tree(
                     r,
-                    has_padding=version[0] >= 3,
+                    has_padding=has_padding,
                     padding_allowed=runtime_version[0] >= 3,
                 )
             )
     formatter = r.size_t("formatter id")
     file = r.string_field("source file")
     line = r.size_t("source line")
+    return fmt_string, formatter, args, file, line, runtime_version
+
+
+def _parse_trce(r: _RecordReader, version: tuple[int, int]) -> TraceRecord:
+    fmt_string, formatter, args, file, line, runtime_version = _parse_formatted_payload(
+        r,
+        has_runtime_version=version[0] >= 2,
+        has_padding=version[0] >= 3,
+    )
     return TraceRecord(
+        record_start=r.start,
+        fmt_string=fmt_string,
+        formatter=formatter,
+        args=args,
+        file=file,
+        line=line,
+        version=r.framing.version,
+        runtime_data_version=runtime_version,
+        byteorder=r.byteorder,
+        size_t_size=r.sz,
+    )
+
+
+def _parse_phdr(r: _RecordReader, _version: tuple[int, int]) -> PacketHeaderRecord:
+    fmt_string, formatter, args, file, line, runtime_version = _parse_formatted_payload(
+        r,
+        has_runtime_version=True,
+        has_padding=True,
+    )
+    return PacketHeaderRecord(
         record_start=r.start,
         fmt_string=fmt_string,
         formatter=formatter,
@@ -796,6 +929,8 @@ def parse_record(data: bytes, offset: int) -> ParsedRecord:
     try:
         if framing.record_type == b"MGIC":
             parsed.value = _parse_mgic(reader)
+        elif framing.record_type == b"PHDR":
+            parsed.value = _parse_phdr(reader, version)
         else:
             parsed.value = _parse_trce(reader, version)
     except _Fatal:
@@ -842,6 +977,135 @@ def find_mgic(data: bytes) -> ParsedRecord | None:
                     return parsed
         pos = magic + 1
     return None
+
+
+def find_phdr(data: bytes) -> list[ParsedRecord]:
+    """Locate and parse all PHDR records in *data* (best-effort whole-file scan).
+
+    For every occurrence of the ``PHDR`` tag, searches backwards for a valid
+    ``EMT`` framing whose type-tag offset points at it. Intended for raw
+    whole-file fallback when section boundaries are unknown; for an extracted
+    ``.emtmeta`` section, prefer :func:`iter_records`.
+    """
+    data = bytes(data)
+    found: list[ParsedRecord] = []
+    seen_starts: set[int] = set()
+    pos = 0
+    while (tag := data.find(b"PHDR", pos)) >= 0:
+        for candidate in range(tag - 1, max(tag - 256, -1), -1):
+            if (
+                candidate not in seen_starts
+                and data.startswith(FRAMING_PREFIX, candidate)
+                and candidate + 3 < len(data)
+                and candidate + data[candidate + 3] == tag
+            ):
+                parsed = parse_record(data, candidate)
+                if parsed.framing is not None and parsed.framing.record_type == b"PHDR":
+                    seen_starts.add(candidate)
+                    found.append(parsed)
+                    break
+        pos = tag + 1
+    return found
+
+
+def _tag_meta_issues(issues: list[Issue]) -> list[Issue]:
+    """Prefix issue breadcrumb paths with ``'.emtmeta'`` for metadata-section issues."""
+    return [
+        Issue(i.severity, i.message, i.offset, i.length, (".emtmeta", *i.path))
+        if i.offset is not None
+        else i
+        for i in issues
+    ]
+
+
+def resolve_packet_header(
+    mgic: MgicRecord,
+    data: bytes,
+    meta_data: bytes | None = None,
+    *,
+    meta_from_fallback: bool = False,
+    debug_trace: Callable[[str], None] | None = None,
+) -> tuple[PacketHeaderRecord | None, list[Issue]]:
+    """Find and validate the ``PHDR`` record matching *mgic*.
+
+    When *meta_data* is provided, scans it for ``PHDR`` records. When
+    *meta_data* is ``None`` and *meta_from_fallback* is ``True`` (whole-file
+    fallback without a section table), falls back to :func:`find_phdr` on
+    *data*. Returns ``(record_or_None, errors)``.
+    """
+    if meta_data is not None:
+        meta_bytes = bytes(meta_data)
+        phdrs: list[ParsedRecord] = []
+        for record in iter_records(meta_bytes):
+            if debug_trace is not None:
+                for line in dump_record(meta_bytes, record):
+                    debug_trace(line)
+            if record.framing is not None and record.framing.record_type == b"PHDR":
+                phdrs.append(record)
+        if not mgic.has_packet_header:
+            if phdrs:
+                return None, [
+                    Issue.error(
+                        f"Found {len(phdrs)} PHDR record(s) in the metadata section "
+                        f"(at offsets {[hex(r.start) for r in phdrs]}), but the MGIC "
+                        f"record does not declare a packet header."
+                    )
+                ]
+            return None, []
+        if not phdrs:
+            return None, [
+                Issue.error(
+                    "MGIC record declares a packet header, but no PHDR record was "
+                    "found in the metadata section."
+                )
+            ]
+        if len(phdrs) > 1:
+            return None, [
+                Issue.error(
+                    f"Found {len(phdrs)} PHDR records (at offsets "
+                    f"{[hex(r.start) for r in phdrs]}), but the spec demands at most one."
+                )
+            ]
+        phdr = phdrs[0]
+        if not phdr.ok or not isinstance(phdr.value, PacketHeaderRecord):
+            return None, _tag_meta_issues(phdr.errors) or [
+                Issue.error("Failed to parse PHDR record.")
+            ]
+        return phdr.value, []
+
+    if not mgic.has_packet_header:
+        return None, []
+
+    if meta_from_fallback:
+        phdrs = find_phdr(data)
+        if debug_trace is not None:
+            for record in phdrs:
+                for line in dump_record(data, record):
+                    debug_trace(line)
+        if not phdrs:
+            return None, [
+                Issue.error(
+                    "MGIC record declares a packet header, but no PHDR record was found."
+                )
+            ]
+        if len(phdrs) > 1:
+            return None, [
+                Issue.error(
+                    f"Found {len(phdrs)} PHDR records (at offsets "
+                    f"{[hex(r.start) for r in phdrs]}), but the spec demands at most one."
+                )
+            ]
+        phdr = phdrs[0]
+        if not phdr.ok or not isinstance(phdr.value, PacketHeaderRecord):
+            return None, phdr.errors or [Issue.error("Failed to parse PHDR record.")]
+        return phdr.value, []
+
+    return None, [
+        Issue.error(
+            "MGIC record declares a packet header, but no metadata section (.emtmeta) "
+            "was found."
+        )
+    ]
 
 
 def dump_record(data: bytes, parsed: ParsedRecord) -> list[str]:

@@ -17,7 +17,8 @@ the rebuilt binary still runs.
 from __future__ import annotations
 
 import importlib
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,8 @@ class NonloadReport(Report):
     old_addr: int = 0
     format: str = ""
     data: bytes | None = None
+    #: Additional sections (e.g. ``.emtmeta``) that were also made non-loadable.
+    extra_sections: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -69,6 +72,8 @@ class StripReport(Report):
     size_delta: int = 0
     format: str = ""
     data: bytes | None = None
+    #: Additional sections (e.g. ``.emtmeta``) that were also removed.
+    extra_sections: list[str] = field(default_factory=list)
 
 
 class ExeImage:
@@ -135,22 +140,41 @@ class ExeImage:
         parseable.  Refuses when other structures reference the section (see
         the per-format backends for the exact refusal rules).
         """
-        section = self._backend.find_section(self._binary, name)
-        if section is None:
-            raise SectionNotFoundError(
-                f"no section named '{name}' in the {self._format} image"
-            )
-        to_delete = self._backend.check_strippable(self._binary, section)
-        removed = self._backend.delete_symbols(self._binary, to_delete)
-        self._backend.remove_section(self._binary, section)
+        return self.strip_sections([name])
+
+    def strip_sections(self, names: Sequence[str]) -> StripReport:
+        """Remove all sections in *names* in a single rebuild.
+
+        Validates every section before mutating the binary so a refusal on any
+        section leaves the image untouched.
+        """
+        if not names:
+            raise ValueError("at least one section name is required")
+        sections: list[Any] = []
+        for name in names:
+            section = self._backend.find_section(self._binary, name)
+            if section is None:
+                raise SectionNotFoundError(
+                    f"no section named '{name}' in the {self._format} image"
+                )
+            sections.append(section)
+
+        all_to_delete: list[Any] = []
+        for section in sections:
+            all_to_delete.extend(self._backend.check_strippable(self._binary, section))
+
+        removed = self._backend.delete_symbols(self._binary, all_to_delete)
+        for section in sections:
+            self._backend.remove_section(self._binary, section)
         rebuilt = self._backend.rebuild(self._binary)
         size_delta = len(rebuilt) - len(self._data)
         self._data = rebuilt
         return StripReport(
-            section=name,
+            section=names[0],
             removed_symbols=removed,
             size_delta=size_delta,
             format=self._format,
+            extra_sections=list(names[1:]),
         )
 
     def make_nonload(self, name: str) -> NonloadReport:
@@ -160,22 +184,40 @@ class ExeImage:
         Mach-O backends raise NotSupportedError.  Returns a report; ``changed``
         is False when the section is already non-loadable.
         """
-        section = self._backend.find_section(self._binary, name)
-        if section is None:
-            raise SectionNotFoundError(
-                f"no section named '{name}' in the {self._format} image"
-            )
-        old_flags, old_addr, changed = self._backend.apply_nonload(
-            self._binary, section
+        return self.make_nonload_sections([name])
+
+    def make_nonload_sections(self, names: Sequence[str]) -> NonloadReport:
+        """Make all sections in *names* non-loadable in a single rebuild."""
+        if not names:
+            raise ValueError("at least one section name is required")
+        sections: list[Any] = []
+        for name in names:
+            section = self._backend.find_section(self._binary, name)
+            if section is None:
+                raise SectionNotFoundError(
+                    f"no section named '{name}' in the {self._format} image"
+                )
+            sections.append(section)
+
+        primary_flags, primary_addr, primary_changed = self._backend.apply_nonload(
+            self._binary, sections[0]
         )
-        if changed:
+        any_changed = primary_changed
+        extra_changed: list[str] = []
+        for name, section in zip(names[1:], sections[1:], strict=True):
+            _, _, changed = self._backend.apply_nonload(self._binary, section)
+            if changed:
+                any_changed = True
+                extra_changed.append(name)
+        if any_changed:
             self._data = self._backend.rebuild(self._binary)
         return NonloadReport(
-            section=name,
-            changed=changed,
-            old_flags=old_flags,
-            old_addr=old_addr,
+            section=names[0],
+            changed=any_changed,
+            old_flags=primary_flags,
+            old_addr=primary_addr,
             format=self._format,
+            extra_sections=extra_changed,
         )
 
     def bytes(self) -> bytes:

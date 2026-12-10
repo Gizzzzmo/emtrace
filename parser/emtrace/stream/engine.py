@@ -30,16 +30,25 @@ from ..errors import Issue, Report
 from ..exe._lief import find_section_bytes, parse_binary
 from ..hexdump import context_hexdump
 from ..section.export import load_export
-from ..section.loading import FormatInfoResult, TraceInfoFormat, load_format_info
+from ..section.loading import (
+    DEFAULT_META_SECTION,
+    FormatInfoResult,
+    TraceInfoFormat,
+    load_format_info,
+)
 from ..section.records import (
+    KNOWN_MGIC_FLAGS,
     PTR_ENCODING_ABSOLUTE,
     PTR_ENCODING_CALIBRATED,
     PTR_ENCODING_MGIC_DELTA,
+    FormattedRecord,
     MgicRecord,
+    PacketHeaderRecord,
     ParsedRecord,
     TraceRecord,
     find_mgic,
     parse_record,
+    resolve_packet_header,
 )
 from .decoding import DecodedArgs, TypeRegistry, default_registry
 from .formatters import FORMATTERS
@@ -59,9 +68,16 @@ from .pointers import (
     calibrate_pointer_decoder,
 )
 
-__all__ = ["IssueSink", "RunReport", "default_ostream", "emtrace"]
+__all__ = [
+    "IssueSink",
+    "PacketHeaderMode",
+    "RunReport",
+    "default_ostream",
+    "emtrace",
+]
 
 IssueSink = Callable[[Issue], None]
+PacketHeaderMode = Literal["line", "always", "never"]
 
 
 @dataclass
@@ -105,8 +121,14 @@ def _read_fully(read: Callable[[int], bytes]) -> Callable[[int], bytes]:
     return wrapped
 
 
-def _describe_record(record: TraceRecord) -> str:
-    return f"trace point {record.fmt_string!r} at {record.location}"
+def _describe_record(record: FormattedRecord) -> str:
+    kind = "packet header" if isinstance(record, PacketHeaderRecord) else "trace point"
+    return f"{kind} {record.fmt_string!r} at {record.location}"
+
+
+def _record_dedup_tag(record: FormattedRecord) -> str:
+    kind = "phdr" if isinstance(record, PacketHeaderRecord) else "trce"
+    return f"{kind}:{record.record_start}"
 
 
 class DecodeError(enum.Enum):
@@ -173,19 +195,33 @@ def _mgic_issues(mgic: MgicRecord) -> list[Issue]:
         issues.append(Issue.error("MGIC record: sizeof(emt_ptr_t) is 0."))
     if mgic.encoding_id not in (0, 1, 2):
         issues.append(Issue.error(f"Unknown encoding: {mgic.encoding_id}"))
+    unknown_flags = mgic.flags & ~KNOWN_MGIC_FLAGS
+    if mgic.version[0] >= 3 and unknown_flags:
+        issues.append(
+            Issue.error(
+                f"Unknown MGIC flags: {mgic.flags:#x} "
+                f"(unsupported flag bits {unknown_flags:#x})"
+            )
+        )
     return issues
 
 
 @dataclass
 class LoadedTrace:
-    """The MGIC record plus the trace records it points into."""
+    """The MGIC record plus the trace records and optional packet header."""
 
     mgic: MgicRecord
     trces: TraceInfo
+    packet_header: PacketHeaderRecord | None = None
 
     @staticmethod
-    def from_bytes(payload: bytes) -> LoadedTrace | list[Issue]:
-        """Load trace from section bytes."""
+    def from_bytes(
+        payload: bytes,
+        meta_payload: bytes | None = None,
+        *,
+        meta_from_fallback: bool = False,
+    ) -> LoadedTrace | list[Issue]:
+        """Load trace from section bytes (and optional ``.emtmeta`` bytes)."""
         issues: list[Issue] = []
         section = bytes(payload)
         parsed = find_mgic(section)
@@ -201,12 +237,19 @@ class LoadedTrace:
             issues.extend(parsed.errors)
             return issues
 
-        mgic, records = parsed.value, None
+        mgic = parsed.value
         issues.extend(_mgic_issues(mgic))
         if issues:
             return issues
 
-        return LoadedTrace(mgic, TraceInfo(section, records))
+        packet_header, phdr_errors = resolve_packet_header(
+            mgic, section, meta_payload, meta_from_fallback=meta_from_fallback
+        )
+        if phdr_errors:
+            issues.extend(phdr_errors)
+            return issues
+
+        return LoadedTrace(mgic, TraceInfo(section, None), packet_header)
 
     @staticmethod
     def from_dict(payload: dict[str, Any]) -> LoadedTrace | list[Issue]:
@@ -217,30 +260,50 @@ class LoadedTrace:
 
         if loaded.mgic is None:
             return issues
-        mgic, section, records = loaded.mgic, None, loaded.records
+        mgic, records = loaded.mgic, loaded.records
         issues.extend(_mgic_issues(mgic))
         if issues:
             return issues
 
-        return LoadedTrace(mgic, TraceInfo(section, records))
+        return LoadedTrace(mgic, TraceInfo(None, records), loaded.packet_header)
 
 
 class _Output:
-    """Writes formatted traces, optionally prefixed with their source location."""
+    """Writes formatted traces, optionally prefixed with source location and header."""
 
     def __init__(
         self,
         ostream: Callable[[bytes], Any],
         with_src_loc: Literal["none", "absolute", "relative"],
+        packet_header_mode: PacketHeaderMode = "line",
     ) -> None:
         self.ostream: Callable[[bytes], Any] = ostream
         self.with_src_loc: Literal["none", "absolute", "relative"] = with_src_loc
+        self.packet_header_mode: PacketHeaderMode = packet_header_mode
         self.min_path_length: int = 0
-        self.new_line_missing: bool = True
+        self.at_line_start: bool = True
 
-    def write(self, formatted: str, record: TraceRecord) -> None:
+    def should_emit_header(self) -> bool:
+        if self.packet_header_mode == "always":
+            return True
+        if self.packet_header_mode == "line":
+            return self.at_line_start
+        return False
+
+    def write_raw(self, data: bytes) -> None:
+        """Write raw passthrough bytes and keep line-start state in sync."""
+        if not data:
+            return
+        _ = self.ostream(data)
+        self.at_line_start = data.endswith(b"\n")
+
+    def write(self, formatted: str, record: TraceRecord, header: str = "") -> None:
+        prefix = header if (header and self.should_emit_header()) else ""
+        combined = prefix + formatted
         if self.with_src_loc == "none":
-            _ = self.ostream(formatted.encode("utf-8"))
+            if combined:
+                _ = self.ostream(combined.encode("utf-8"))
+                self.at_line_start = combined.endswith("\n")
             return
         if self.with_src_loc == "absolute":
             path = record.file
@@ -250,17 +313,17 @@ class _Output:
         location_string = f"{path}:{record.line}"
         self.min_path_length = max(self.min_path_length, len(location_string))
         location_string = location_string.ljust(self.min_path_length)
-        if self.new_line_missing:
+        if self.at_line_start:
             _ = self.ostream(f"{location_string}: ".encode())
             location_missing = False
         else:
             location_missing = True
 
-        lines = formatted.split("\n")
-        self.new_line_missing = False
+        lines = combined.split("\n")
+        self.at_line_start = False
         if lines[-1] == "":
             lines = lines[:-1]
-            self.new_line_missing = True
+            self.at_line_start = True
 
         for i, line in enumerate(lines):
             if i == 0:
@@ -271,7 +334,7 @@ class _Output:
                 _ = self.ostream(("\n" + " " * (2 + self.min_path_length)).encode())
             _ = self.ostream(line.encode("utf-8"))
 
-        if self.new_line_missing:
+        if self.at_line_start:
             _ = self.ostream(b"\n")
 
 
@@ -386,9 +449,14 @@ def _validate_emtrace_frame(
     frame_bytes: bytes,
     pointers: PointerDecoder,
     trace_info: TraceInfo,
+    packet_header: PacketHeaderRecord | None = None,
 ) -> bool:
     """Return whether *frame_bytes* decodes cleanly as a complete trace event."""
     probe = _BufferFrameReader(frame_bytes)
+    if packet_header is not None:
+        header_event = frame_args(packet_header, probe)
+        if header_event.error is not None:
+            return False
     try:
         section_offset = pointers.read(probe)
     except PointerDecodeError:
@@ -497,12 +565,16 @@ def decode_to_events(
     report: RunReport | None,
     issue_sink: IssueSink | None = None,
     trace: Callable[..., None] = lambda *args: None,
+    *,
+    packet_header: PacketHeaderRecord | None = None,
 ) -> Generator[bytes | tuple[int, FramedEvent, TraceRecord]]:
     """
     Returns an iterator over all the events read by the given `reader`.
     An event is either a sequence of passed-through bytes,
     or a tuple consisting of the event's 1-based index, a `FramedEvent`,
     and the associated `TraceRecord`, from which it was generated.
+    When *packet_header* is set, each yielded `FramedEvent` carries the
+    framed header arguments on ``event.header``.
     Issues found while decoding are dumped into the `issue_sink`.
 
     The reader must already be positioned at the first event, and *pointers*
@@ -516,7 +588,10 @@ def decode_to_events(
 
     if isinstance(reader, CobsFrameReader) and reader.validate_frame is None:
         reader.validate_frame = partial(
-            _validate_emtrace_frame, pointers=pointers, trace_info=trace_info
+            _validate_emtrace_frame,
+            pointers=pointers,
+            trace_info=trace_info,
+            packet_header=packet_header,
         )
 
     event_index = 0
@@ -550,6 +625,14 @@ def decode_to_events(
 
         event_index += 1
         where = f"event {event_index}"
+
+        header_event: FramedEvent | None = None
+        if packet_header is not None:
+            header_event = frame_args(packet_header, reader)
+            if header_event.error is not None:
+                issues.emit(_framing_issue(where, packet_header, header_event))
+                skip = True
+                continue
 
         try:
             section_offset = pointers.read(reader)
@@ -595,7 +678,27 @@ def decode_to_events(
                                 dedup_key=f"leftover:{record.record_start}",
                             )
                             skip = True
+                        event.header = header_event
                         yield (event_index, event, record)
+
+
+def _format_record(
+    record: FormattedRecord, values: list[Any], issues: _Issues
+) -> str | None:
+    formatter = FORMATTERS.get(record.formatter)
+    try:
+        if formatter is None:
+            raise ValueError(f"unknown formatter id {record.formatter}")
+        return formatter(record.fmt_string, values)
+    except Exception as e:  # noqa: BLE001  # format strings are arbitrary input
+        issues.emit(
+            Issue.error(
+                f"Failed to format {_describe_record(record)} with arguments "
+                f"{values!r}: {type(e).__name__}: {e}"
+            ),
+            dedup_key=f"format:{_record_dedup_tag(record)}:{type(e).__name__}:{e}",
+        )
+        return None
 
 
 def emtrace(
@@ -610,6 +713,9 @@ def emtrace(
     test_section_name: str | None = None,
     trace_sink: Callable[[str], Any] | None = None,
     *,
+    meta_section_name: str = DEFAULT_META_SECTION,
+    meta_file: Path | None = None,
+    packet_header_mode: PacketHeaderMode = "line",
     load_offset: int | None = None,
     section_address: int | None = None,
     registry: TypeRegistry | None = None,
@@ -625,6 +731,13 @@ def emtrace(
     of those values, or skipped entirely when *drop_undecodable* is set.
     *issue_sink* receives every issue as soon as it occurs (repetitions of an
     issue are collapsed).
+
+    *meta_section_name* names the optional metadata section (default
+    ``.emtmeta``) holding packet headers and other global metadata; *meta_file*
+    supplies raw metadata section bytes when *trace_info_file* is a raw binary
+    dump. *packet_header_mode* controls when a configured packet header is
+    prepended to output: ``"line"`` (default, only when starting on a fresh
+    line), ``"always"`` (on every packet), or ``"never"`` (never printed).
 
     *load_offset* is the runtime ASLR slide of the traced image. It is only
     needed for MGIC records that use absolute pointers; when omitted, it
@@ -658,12 +771,19 @@ def emtrace(
         expected_output_from_file = Path(test_section_name).read_bytes().rstrip(b"\x00")
 
     trace(
-        f"Main args: {trace_info_file=} {section_name=} {with_src_loc=} "
-        f"{src_hyperlinks=} {test_section_name=} {drop_undecodable=} "
-        f"{load_offset=} {section_address=}"
+        f"Main args: {trace_info_file=} {section_name=} {meta_section_name=} "
+        f"{with_src_loc=} {packet_header_mode=} {src_hyperlinks=} "
+        f"{test_section_name=} {drop_undecodable=} {load_offset=} "
+        f"{section_address=}"
     )
 
-    loaded = load_format_info(trace_info_file, file_format, section_name)
+    loaded = load_format_info(
+        trace_info_file,
+        file_format,
+        section_name,
+        meta_section_name=meta_section_name,
+        meta_file=meta_file,
+    )
     issues.extend(loaded.errors)
     issues.extend(loaded.warnings)
 
@@ -690,11 +810,15 @@ def emtrace(
             issues.fail(f"Section '{test_section_name}' not found in {trace_info_file}")
             return report
 
-    output = _Output(ostream, with_src_loc)
+    output = _Output(ostream, with_src_loc, packet_header_mode)
     if isinstance(loaded.payload, dict):
         loaded_trace = LoadedTrace.from_dict(loaded.payload)
     else:
-        loaded_trace = LoadedTrace.from_bytes(loaded.payload)
+        loaded_trace = LoadedTrace.from_bytes(
+            loaded.payload,
+            loaded.meta_payload,
+            meta_from_fallback=loaded.meta_from_fallback,
+        )
 
     if isinstance(loaded_trace, list):
         issues.extend(loaded_trace)
@@ -702,12 +826,15 @@ def emtrace(
 
     mgic = loaded_trace.mgic
     trace_info = loaded_trace.trces
+    packet_header = loaded_trace.packet_header
     trace(
         f"MGIC: version={mgic.version[0]}.{mgic.version[1]} ptr_size={mgic.ptr_size} "
         f"alignment_power={mgic.alignment_power} encoding_id={mgic.encoding_id} "
-        f"ptr_encoding_id={mgic.ptr_encoding_id} "
+        f"ptr_encoding_id={mgic.ptr_encoding_id} flags={mgic.flags:#x} "
         f"record_start={mgic.record_start:#x}"
     )
+    if packet_header is not None:
+        trace(f"PHDR: {_describe_record(packet_header)}")
 
     read = _read_fully(istream)
     encoding = mgic.encoding_id
@@ -719,27 +846,47 @@ def emtrace(
         reader, mgic, loaded, load_offset, section_address, trace, issues
     )
     if len(passed_through) != 0:
-        _ = ostream(passed_through)
+        output.write_raw(passed_through)
     if pointers is None:
         issues.finish()
         return report
 
     event_iterator = decode_to_events(
-        reader, pointers, trace_info, report, issue_sink, trace
+        reader,
+        pointers,
+        trace_info,
+        report,
+        issue_sink,
+        trace,
+        packet_header=packet_header,
     )
 
     for item in event_iterator:
         if isinstance(item, bytes):
-            _ = ostream(item)
+            output.write_raw(item)
             continue
 
         event_index, event, record = item
+        where = f"event {event_index}"
+
+        decoded_header: DecodedArgs | None = None
+        header_formatted: str | None = ""
+        if packet_header is not None and event.header is not None:
+            trace(f"{_describe_record(packet_header)}")
+            for line in dump_byte_tree(event.header):
+                trace(f"  {line}")
+            decoded_header = registry.decode_args(event.header, packet_header)
+            trace(f"{where}: header values {decoded_header.values!r}")
+            _report_decode_problems(issues, packet_header, decoded_header)
+            if packet_header_mode != "never":
+                header_formatted = _format_record(
+                    packet_header, decoded_header.values, issues
+                )
 
         trace(f"{_describe_record(record)}")
         for line in dump_byte_tree(event):
             trace(f"  {line}")
 
-        where = f"event {event_index}"
         if event.error is not None:
             issues.emit(_framing_issue(where, record, event))
             if reader.bounded:
@@ -750,26 +897,18 @@ def emtrace(
         trace(f"{where}: values {decoded.values!r}")
         _report_decode_problems(issues, record, decoded)
 
-        formatter = FORMATTERS.get(record.formatter)
-        try:
-            if formatter is None:
-                raise ValueError(f"unknown formatter id {record.formatter}")
-            formatted = formatter(record.fmt_string, decoded.values)
-        except Exception as e:  # noqa: BLE001  # format strings are arbitrary input
-            issues.emit(
-                Issue.error(
-                    f"Failed to format {_describe_record(record)} with arguments "
-                    f"{decoded.values!r}: {type(e).__name__}: {e}"
-                ),
-                dedup_key=f"format:{record.record_start}:{type(e).__name__}:{e}",
-            )
-            formatted = None
+        formatted = _format_record(record, decoded.values, issues)
 
-        if formatted is not None:
-            if drop_undecodable and decoded.has_placeholders:
+        if formatted is not None and header_formatted is not None:
+            header_placeholders = (
+                output.should_emit_header()
+                and decoded_header is not None
+                and decoded_header.has_placeholders
+            )
+            if drop_undecodable and (decoded.has_placeholders or header_placeholders):
                 report.dropped += 1
             else:
-                output.write(formatted, record)
+                output.write(formatted, record, header_formatted)
                 report.records += 1
 
     issues.finish()
@@ -782,7 +921,7 @@ def emtrace(
     return report
 
 
-def _framing_issue(where: str, record: TraceRecord, event: FramedEvent) -> Issue:
+def _framing_issue(where: str, record: FormattedRecord, event: FramedEvent) -> Issue:
     error = event.error
     assert error is not None
     lines = [
@@ -796,7 +935,7 @@ def _framing_issue(where: str, record: TraceRecord, event: FramedEvent) -> Issue
 
 
 def _report_decode_problems(
-    issues: _Issues, record: TraceRecord, decoded: DecodedArgs
+    issues: _Issues, record: FormattedRecord, decoded: DecodedArgs
 ) -> None:
     for problem in decoded.problems:
         suffix = " (shown as placeholder)" if problem.placeholder else ""
@@ -805,5 +944,7 @@ def _report_decode_problems(
                 f"{_describe_record(record)} › {' › '.join(problem.path)}: "
                 f"{problem.message} (type id {problem.type_id!r}){suffix}"
             ),
-            dedup_key=f"decode:{record.record_start}:{problem.path}:{problem.message}",
+            dedup_key=(
+                f"decode:{_record_dedup_tag(record)}:{problem.path}:{problem.message}"
+            ),
         )

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ..section.loading import DEFAULT_META_SECTION
 from ..stream.engine import emtrace as run_emtrace
 from .output import print_issue
 from .streams import dump_file, get_input_stream
@@ -63,6 +64,7 @@ def cmd_run(args: Any) -> int:
 
         _ = signal(SIGPIPE, SIG_DFL)
 
+    meta_file_arg = getattr(args, "meta_file", None)
     report = run_emtrace(
         Path(args.trace_info),
         args.format,
@@ -73,6 +75,9 @@ def cmd_run(args: Any) -> int:
         args.src_hyperlinks,
         args.debug_script,
         args.test,
+        meta_section_name=getattr(args, "meta_section_name", DEFAULT_META_SECTION),
+        meta_file=Path(meta_file_arg) if meta_file_arg is not None else None,
+        packet_header_mode=getattr(args, "packet_header", "line"),
         drop_undecodable=args.drop_undecodable,
         load_offset=args.load_offset,
         section_address=args.section_address,

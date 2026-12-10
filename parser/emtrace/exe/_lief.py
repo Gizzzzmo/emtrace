@@ -79,6 +79,8 @@ class SectionInfo:
     address: int | None
     #: Whether the image can be loaded at an arbitrary address, when known.
     position_independent: bool | None
+    #: Raw bytes of the optional metadata section (e.g. ``.emtmeta``), if present.
+    meta_content: bytes | None = None
 
 
 def _section_address(binary: Any, section: Any) -> int | None:
@@ -96,11 +98,16 @@ def _section_address(binary: Any, section: Any) -> int | None:
 
 
 def find_section_info(
-    trace_info_file: Path, section_name: str, parse: Callable[[Path], Any | None]
+    trace_info_file: Path,
+    section_name: str,
+    parse: Callable[[Path], Any | None],
+    meta_section_name: str | None = None,
 ) -> SectionInfo | None:
     """Extract section bytes and address metadata via *parse*.
 
-    Returns ``None`` when the file cannot be parsed or has no such section.
+    Returns ``None`` when the file cannot be parsed or has no *section_name*.
+    When *meta_section_name* is given, that section's bytes are also extracted
+    into :attr:`SectionInfo.meta_content` if present in the binary.
     """
     exe = parse(trace_info_file)
     if exe is None:
@@ -108,9 +115,15 @@ def find_section_info(
     section = exe.get_section(section_name)
     if section is None:
         return None
+    meta_content: bytes | None = None
+    if meta_section_name is not None:
+        meta_sec = exe.get_section(meta_section_name)
+        if meta_sec is not None:
+            meta_content = bytes(meta_sec.content)
     pie = getattr(exe, "is_pie", None)
     return SectionInfo(
         content=bytes(section.content),
         address=_section_address(exe, section),
         position_independent=pie if isinstance(pie, bool) else None,
+        meta_content=meta_content,
     )

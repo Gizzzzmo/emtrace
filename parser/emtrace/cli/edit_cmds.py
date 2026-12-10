@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..exe import edit
+from ..section.loading import DEFAULT_META_SECTION
 from .output import print_issues
 
 
@@ -36,6 +37,7 @@ def cmd_nonload(args: Any) -> int:
     report = edit.nonload_binary(
         source,
         args.section_name,
+        meta_section_name=getattr(args, "meta_section_name", DEFAULT_META_SECTION),
         experimental_be=bool(getattr(args, "experimental_be", False)),
     )
     if not report.ok:
@@ -53,8 +55,11 @@ def cmd_nonload(args: Any) -> int:
     assert report.data is not None
     _write_result(args.output, source, report.data)
     addr_size = 8 if report.format == "elf" else 4
+    extra = (
+        f" (and {', '.join(report.extra_sections)})" if report.extra_sections else ""
+    )
     print(
-        f"{report.section}: loadable flag cleared "
+        f"{report.section}{extra}: loadable flag cleared "
         f"(flags {report.old_flags:#x} -> {report.old_flags & ~0x2:#x}), "
         f"address {report.old_addr:#0{2 + 2 * addr_size}x} -> 0x0."
     )
@@ -68,6 +73,7 @@ def cmd_strip(args: Any) -> int:
     report = edit.strip_binary(
         source,
         args.section_name,
+        meta_section_name=getattr(args, "meta_section_name", DEFAULT_META_SECTION),
         experimental_be=bool(getattr(args, "experimental_be", False)),
     )
     if not report.ok:
@@ -78,7 +84,8 @@ def cmd_strip(args: Any) -> int:
     assert report.data is not None
     _write_result(args.output, source, report.data)
     new_size = len(report.data)
-    details = f"removed the {report.section} section entry"
+    extra = f" and {', '.join(report.extra_sections)}" if report.extra_sections else ""
+    details = f"removed the {report.section} section entry{extra}"
     if report.removed_symbols:
         details += f", deleted {report.removed_symbols} symbol(s)"
     details += f" (file changed from {old_size} to {new_size} bytes)."

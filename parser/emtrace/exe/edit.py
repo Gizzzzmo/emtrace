@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..section.loading import DEFAULT_META_SECTION
 from .exemod import (
     ExeError,
     ExeImage,
@@ -44,9 +45,10 @@ def strip_binary(
     path: str | Path,
     section_name: str = ".emtrace",
     *,
+    meta_section_name: str | None = DEFAULT_META_SECTION,
     experimental_be: bool = False,
 ) -> StripReport:
-    """Remove the section *section_name* from the binary at *path* (Tier 2).
+    """Remove *section_name* (and *meta_section_name*, if present) from *path* (Tier 2).
 
     On success, ``report.data`` holds the rebuilt binary bytes.
     """
@@ -61,8 +63,16 @@ def strip_binary(
         report.fail(open_error or f"strip: cannot open {source}.")
         return report
 
+    targets = [section_name]
+    if (
+        meta_section_name
+        and meta_section_name != section_name
+        and image.has_section(meta_section_name)
+    ):
+        targets.append(meta_section_name)
+
     try:
-        inner = image.strip_section(section_name)
+        inner = image.strip_sections(targets)
     except (SectionNotFoundError, NotSupportedError, ExeError) as e:
         report.fail(f"strip: {e}")
         return report
@@ -75,9 +85,10 @@ def nonload_binary(
     path: str | Path,
     section_name: str = ".emtrace",
     *,
+    meta_section_name: str | None = DEFAULT_META_SECTION,
     experimental_be: bool = False,
 ) -> NonloadReport:
-    """Make *section_name* non-loadable in the binary at *path* (Tier 2).
+    """Make *section_name* (and *meta_section_name*, if present) non-loadable (Tier 2).
 
     On success with changes, ``report.data`` holds the rebuilt binary bytes.
     """
@@ -92,8 +103,16 @@ def nonload_binary(
         report.fail(open_error or f"nonload: cannot open {source}.")
         return report
 
+    targets = [section_name]
+    if (
+        meta_section_name
+        and meta_section_name != section_name
+        and image.has_section(meta_section_name)
+    ):
+        targets.append(meta_section_name)
+
     try:
-        inner = image.make_nonload(section_name)
+        inner = image.make_nonload_sections(targets)
     except (SectionNotFoundError, NotSupportedError, ExeError) as e:
         report.fail(f"nonload: {e}")
         return report

@@ -17,12 +17,16 @@ from ..exe._lief import (
 )
 
 __all__ = [
+    "DEFAULT_META_SECTION",
     "FormatInfoResult",
     "LoadedSection",
     "TraceInfoFormat",
     "load_format_info",
     "load_section",
 ]
+
+#: Default section name for non-pointer-addressed metadata records.
+DEFAULT_META_SECTION = ".emtmeta"
 
 #: Accepted values for the ``file_format`` parameter of the entry points.
 TraceInfoFormat = Literal["auto", "exe", "elf", "pe", "macho", "oat", "json", "binary"]
@@ -37,6 +41,12 @@ class FormatInfoResult(Report):
     ``payload`` is the loaded data: a JSON-derived dict, or raw section
     bytes. ``None`` with errors set means loading failed.
 
+    ``meta_payload`` holds the bytes of the metadata section (``.emtmeta``)
+    when present or explicitly supplied via *meta_file*. ``meta_from_fallback``
+    is ``True`` when ``auto`` degraded to reading the entire file as raw bytes
+    (no section table available), so callers may scan ``payload`` for metadata
+    records as a fallback.
+
     ``section_address`` is the link-time virtual address of the section's
     first byte and ``position_independent`` says whether the image may be
     loaded at an arbitrary address. Both are ``None`` when the input cannot
@@ -44,6 +54,8 @@ class FormatInfoResult(Report):
     """
 
     payload: dict[str, Any] | bytes | None = None
+    meta_payload: bytes | None = None
+    meta_from_fallback: bool = False
     section_address: int | None = None
     position_independent: bool | None = None
 
@@ -53,6 +65,8 @@ class LoadedSection(Report):
     """Outcome of loading raw section bytes (Tier 2)."""
 
     data: bytes | None = None
+    meta_data: bytes | None = None
+    meta_from_fallback: bool = False
     section_address: int | None = None
     position_independent: bool | None = None
 
@@ -74,12 +88,25 @@ def _set_json_metadata(result: FormatInfoResult, document: dict[str, Any]) -> No
 
 
 def _set_section_metadata(
-    result: FormatInfoResult, path: Path, section_name: str, file_format: str
+    result: FormatInfoResult,
+    path: Path,
+    section_name: str,
+    file_format: str,
+    meta_section_name: str | None,
+    explicit_meta: bytes | None,
 ) -> bool:
-    info = find_section_info(path, section_name, partial(parse_binary, file_format))
+    info = find_section_info(
+        path,
+        section_name,
+        partial(parse_binary, file_format),
+        meta_section_name=None if explicit_meta is not None else meta_section_name,
+    )
     if info is None:
         return False
     result.payload = info.content
+    result.meta_payload = (
+        explicit_meta if explicit_meta is not None else info.meta_content
+    )
     result.section_address = info.address
     result.position_independent = info.position_independent
     return True
@@ -98,6 +125,9 @@ def load_format_info(
     trace_info_file: Path,
     file_format: TraceInfoFormat,
     section_name: str,
+    *,
+    meta_section_name: str = DEFAULT_META_SECTION,
+    meta_file: Path | None = None,
 ) -> FormatInfoResult:
     """Load format information from *trace_info_file* (Tier 2).
 
@@ -113,26 +143,52 @@ def load_format_info(
         )
         return result
 
+    explicit_meta: bytes | None = None
+    if meta_file is not None:
+        try:
+            explicit_meta = meta_file.read_bytes()
+        except OSError:
+            result.fail(f"Unable to read metadata file '{meta_file}'.")
+            return result
+
     try:
         if file_format == "auto":
             loaded = _read_json(trace_info_file)
             if loaded is not None:
+                if explicit_meta is not None:
+                    result.warn(
+                        f"Metadata file '{meta_file}' is ignored for JSON input."
+                    )
                 _set_json_metadata(result, loaded)
                 return result
-            if _set_section_metadata(result, trace_info_file, section_name, "exe"):
+            if _set_section_metadata(
+                result,
+                trace_info_file,
+                section_name,
+                "exe",
+                meta_section_name,
+                explicit_meta,
+            ):
                 return result
             result.payload = trace_info_file.read_bytes()
+            if explicit_meta is not None:
+                result.meta_payload = explicit_meta
+            else:
+                result.meta_from_fallback = True
             return result
 
         if file_format == "json":
             loaded = _read_json(trace_info_file)
             if loaded is None:
                 return unable()
+            if explicit_meta is not None:
+                result.warn(f"Metadata file '{meta_file}' is ignored for JSON input.")
             _set_json_metadata(result, loaded)
             return result
 
         if file_format == "binary":
             result.payload = trace_info_file.read_bytes()
+            result.meta_payload = explicit_meta
             return result
     except OSError:
         return unable()
@@ -143,7 +199,14 @@ def load_format_info(
     if not HAS_LIEF:
         result.fail(lief_missing_error(f"reading {file_format} executables"))
         return result
-    if not _set_section_metadata(result, trace_info_file, section_name, file_format):
+    if not _set_section_metadata(
+        result,
+        trace_info_file,
+        section_name,
+        file_format,
+        meta_section_name,
+        explicit_meta,
+    ):
         return unable()
     return result
 
@@ -152,10 +215,19 @@ def load_section(
     path: Path,
     file_format: TraceInfoFormat,
     section_name: str,
+    *,
+    meta_section_name: str = DEFAULT_META_SECTION,
+    meta_file: Path | None = None,
 ) -> LoadedSection:
     """Load raw section bytes from *path* (Tier 2)."""
     result = LoadedSection()
-    loaded = load_format_info(path, file_format, section_name)
+    loaded = load_format_info(
+        path,
+        file_format,
+        section_name,
+        meta_section_name=meta_section_name,
+        meta_file=meta_file,
+    )
     result.errors.extend(loaded.errors)
     result.warnings.extend(loaded.warnings)
     result.section_address = loaded.section_address
@@ -169,4 +241,6 @@ def load_section(
         result.fail("JSON input is not supported for this command.")
         return result
     result.data = bytes(payload)
+    result.meta_data = loaded.meta_payload
+    result.meta_from_fallback = loaded.meta_from_fallback
     return result

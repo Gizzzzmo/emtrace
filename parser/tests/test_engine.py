@@ -14,11 +14,13 @@ from emtrace import __version__
 from emtrace.errors import Issue
 from emtrace.section.export import export_section
 from emtrace.section.loading import TraceInfoFormat
-from emtrace.stream.engine import RunReport, emtrace
+from emtrace.section.records import MGIC_FLAG_PACKET_HEADER
+from emtrace.stream.engine import PacketHeaderMode, RunReport, emtrace
 
 from .builders import (
     Entry,
     build_mgic_record,
+    build_phdr_record,
     build_section,
     build_trce_record,
     cobs_encode,
@@ -44,12 +46,14 @@ class Section:
         mgic_version: tuple[int, int] = (1, 0),
         ptr_encoding_id: int = 1,
         ptr_size: int = PTR,
+        flags: int = 0,
     ) -> None:
         mgic = build_mgic_record(
             ptr_size=ptr_size,
             encoding_id=encoding_id,
             alignment_power=alignment_power,
             ptr_encoding_id=ptr_encoding_id,
+            flags=flags,
             magic_version=mgic_version,
         )
         self.records: list[bytes] = [mgic, *records]
@@ -903,3 +907,388 @@ def test_cobs_passthrough_v1_calibrated_recovers_before_and_after_calibration(
     report, out, _ = run(tmp_path, section, stream)
     assert out == "3 and 4\nok\n"
     assert not report.ok
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Packet headers (MGIC v3 + PHDR in .emtmeta)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _run_with_meta(
+    tmp_path: Path,
+    section: Section,
+    meta: bytes | None,
+    stream: bytes,
+    *,
+    file_format: TraceInfoFormat = "binary",
+    **kwargs: Any,
+) -> tuple[RunReport, str, list[Issue]]:
+    meta_file: Path | None = None
+    if meta is not None:
+        meta_file = tmp_path / "meta.bin"
+        _ = meta_file.write_bytes(meta)
+    return run(
+        tmp_path,
+        section,
+        stream,
+        file_format=file_format,
+        meta_file=meta_file,
+        **kwargs,
+    )
+
+
+def test_packet_header_with_independent_formatters_and_indexed_placeholders(
+    tmp_path: Path,
+):
+    # Demonstrates both core motivations:
+    # 1. Traces can use NO_FORMAT, C_STYLE_FORMAT, or PY_FORMAT independently.
+    # 2. Indexed placeholders {0}/{1} still index the trace's own arguments.
+    phdr = build_phdr_record(
+        fmt_string="[{0:03d} {1:.1f}s] ",
+        formatter_id=0,
+        args=[leaf("uint32_t", 4), leaf("double", 8)],
+    )
+    raw_trace = build_trce_record("literal {not a placeholder}\n", formatter_id=1)
+    c_trace = build_trce_record("c=%d\n", formatter_id=2, args=[leaf("int", 4)])
+    py_indexed = build_trce_record(
+        "py={1},{0}\n", formatter_id=0, args=[leaf("int", 4), leaf("int", 4)]
+    )
+    section = Section(
+        raw_trace,
+        c_trace,
+        py_indexed,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = (
+        struct.pack("<Id", 1, 0.5)
+        + section.delta_pointer(1)
+        + struct.pack("<Id", 2, 1.5)
+        + section.delta_pointer(2)
+        + struct.pack("<i", 99)
+        + struct.pack("<Id", 3, 2.5)
+        + section.delta_pointer(3)
+        + struct.pack("<ii", 10, 20)
+    )
+    report, out, issues = _run_with_meta(tmp_path, section, phdr, stream)
+    assert report.ok, report.errors
+    assert issues == []
+    assert out == (
+        "[001 0.5s] literal {not a placeholder}\n[002 1.5s] c=99\n[003 2.5s] py=20,10\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("line", "[001] a b c\n[004] d\n"),
+        ("always", "[001] a [002] b [003] c\n[004] d\n"),
+        ("never", "a b c\nd\n"),
+    ],
+)
+def test_packet_header_modes_on_partial_lines(
+    tmp_path: Path, mode: PacketHeaderMode, expected: str
+):
+    phdr = build_phdr_record(fmt_string="[{0:03d}] ", args=[leaf("uint32_t", 4)])
+    part_a = build_trce_record("a ", formatter_id=1)
+    part_b = build_trce_record("b ", formatter_id=1)
+    part_c = build_trce_record("c\n", formatter_id=1)
+    line_d = build_trce_record("d\n", formatter_id=1)
+    section = Section(
+        part_a,
+        part_b,
+        part_c,
+        line_d,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = (
+        struct.pack("<I", 1)
+        + section.delta_pointer(1)
+        + struct.pack("<I", 2)
+        + section.delta_pointer(2)
+        + struct.pack("<I", 3)
+        + section.delta_pointer(3)
+        + struct.pack("<I", 4)
+        + section.delta_pointer(4)
+    )
+    report, out, _ = _run_with_meta(
+        tmp_path, section, phdr, stream, packet_header_mode=mode
+    )
+    assert report.ok, report.errors
+    assert out == expected
+
+
+def test_packet_header_with_src_loc_puts_location_before_header(tmp_path: Path):
+    phdr = build_phdr_record(fmt_string="[{0:02d}] ", args=[leaf("uint32_t", 4)])
+    part_a = build_trce_record("a ", formatter_id=1, file="/app/main.c", line=10)
+    part_b = build_trce_record("b\n", formatter_id=1, file="/app/main.c", line=11)
+    multi = build_trce_record("l1\nl2\n", formatter_id=1, file="/app/main.c", line=12)
+    section = Section(
+        part_a,
+        part_b,
+        multi,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = (
+        struct.pack("<I", 1)
+        + section.delta_pointer(1)
+        + struct.pack("<I", 2)
+        + section.delta_pointer(2)
+        + struct.pack("<I", 3)
+        + section.delta_pointer(3)
+    )
+
+    report_line, out_line, _ = _run_with_meta(
+        tmp_path,
+        section,
+        phdr,
+        stream,
+        with_src_loc="absolute",
+        packet_header_mode="line",
+    )
+    assert report_line.ok, report_line.errors
+    assert out_line == (
+        "/app/main.c:10: [01] a b\n/app/main.c:12: [03] l1\n                l2\n"
+    )
+
+    report_always, out_always, _ = _run_with_meta(
+        tmp_path,
+        section,
+        phdr,
+        stream,
+        with_src_loc="absolute",
+        packet_header_mode="always",
+    )
+    assert report_always.ok, report_always.errors
+    assert out_always == (
+        "/app/main.c:10: [01] a [02] b\n/app/main.c:12: [03] l1\n                l2\n"
+    )
+
+    report_never, out_never, _ = _run_with_meta(
+        tmp_path,
+        section,
+        phdr,
+        stream,
+        with_src_loc="absolute",
+        packet_header_mode="never",
+    )
+    assert report_never.ok, report_never.errors
+    assert out_never == (
+        "/app/main.c:10: a b\n/app/main.c:12: l1\n                l2\n"
+    )
+
+
+def test_packet_header_variable_length_and_mixed_endianness(tmp_path: Path):
+    # Big-endian PHDR with a null-terminated tag + uint16 seq, paired with a
+    # little-endian TRCE record.
+    phdr = build_phdr_record(
+        fmt_string="[{0}#{1}] ",
+        args=[leaf("string", 1, "null_terminated"), leaf("uint16_t", 2)],
+        size_t_size=4,
+        byteorder="big",
+    )
+    trce = build_trce_record("val={0}\n", args=[leaf("int", 4)], byteorder="little")
+    section = Section(
+        trce,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = (
+        b"ISR\x00"
+        + struct.pack(">H", 7)
+        + section.delta_pointer(1)
+        + struct.pack("<i", -42)
+    )
+    report, out, _ = _run_with_meta(tmp_path, section, phdr, stream)
+    assert report.ok, report.errors
+    assert out == "[ISR#7] val=-42\n"
+
+
+def test_packet_header_zero_args_static_prefix(tmp_path: Path):
+    phdr = build_phdr_record(fmt_string="[NODE0] ", formatter_id=1, args=[])
+    trce = build_trce_record("ok\n", formatter_id=1)
+    section = Section(
+        trce,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = section.delta_pointer(1)
+    report, out, _ = _run_with_meta(tmp_path, section, phdr, stream)
+    assert report.ok, report.errors
+    assert out == "[NODE0] ok\n"
+
+
+def test_packet_header_cobs_passthrough_tracks_line_start_and_resyncs(tmp_path: Path):
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+    section = Section(
+        INT_RECORD,
+        encoding_id=2,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    f1 = _pt_frame(
+        struct.pack("<I", 1) + section.delta_pointer(1) + struct.pack("<ii", 1, 2)
+    )
+    f2 = _pt_frame(
+        struct.pack("<I", 2) + section.delta_pointer(1) + struct.pack("<ii", 3, 4)
+    )
+    f3 = _pt_frame(
+        struct.pack("<I", 3) + section.delta_pointer(1) + struct.pack("<ii", 5, 6)
+    )
+
+    # Passthrough without newline suppresses header in 'line' mode; passthrough
+    # ending in newline starts a fresh line so header IS printed.
+    clean_stream = b"mid " + f1 + b"fresh\n" + f2
+    report, out, _ = _run_with_meta(
+        tmp_path, section, phdr, clean_stream, packet_header_mode="line"
+    )
+    assert report.ok, report.errors
+    assert out == "mid 1 and 2\nfresh\n[2] 3 and 4\n"
+
+    report_always, out_always, _ = _run_with_meta(
+        tmp_path, section, phdr, clean_stream, packet_header_mode="always"
+    )
+    assert report_always.ok, report_always.errors
+    assert out_always == "mid [1] 1 and 2\nfresh\n[2] 3 and 4\n"
+
+    # Dropped closing zero on f1 followed by passthrough + f2 + f3 resynchronizes
+    # through _validate_emtrace_frame with packet_header!
+    corrupted_stream = f1[:-3] + b"hello\n" + f2 + b"world\n" + f3
+    report_resync, out_resync, _ = _run_with_meta(
+        tmp_path, section, phdr, corrupted_stream
+    )
+    assert out_resync == "[2] 3 and 4\nworld\n[3] 5 and 6\n"
+    assert not report_resync.ok
+
+
+def test_packet_header_json_export_and_whole_file_fallback(tmp_path: Path):
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+    section = Section(
+        INT_RECORD,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = struct.pack("<I", 42) + section.delta_pointer(1) + struct.pack("<ii", 7, 8)
+
+    # JSON export round-trip
+    exported = export_section(section.data, meta_data=phdr)
+    assert exported.ok and exported.output is not None
+    json_path = tmp_path / "trace.json"
+    _ = json_path.write_text(json.dumps(exported.output), encoding="utf-8")
+    report_json, out_json, _ = run(
+        tmp_path, section, stream, file_format="json", trace_info=json_path
+    )
+    assert report_json.ok, report_json.errors
+    assert out_json == "[42] 7 and 8\n"
+
+    # Whole-file fallback (file_format="auto" with concatenated raw bytes)
+    combined = tmp_path / "combined.bin"
+    _ = combined.write_bytes(section.data + b"\xde\xad\xbe\xef" + phdr)
+    report_auto, out_auto, _ = run(
+        tmp_path, section, stream, file_format="auto", trace_info=combined
+    )
+    assert report_auto.ok, report_auto.errors
+    assert out_auto == "[42] 7 and 8\n"
+
+
+def test_packet_header_errors_and_drop_undecodable(tmp_path: Path):
+    # 1. Missing meta_file when MGIC requires a header
+    section = Section(
+        INT_RECORD,
+        encoding_id=1,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    report_missing, out_missing, _ = _run_with_meta(tmp_path, section, None, b"")
+    assert out_missing == ""
+    assert any("no metadata section" in e.message for e in report_missing.errors)
+
+    # 2. Truncated packet header in COBS recovers on next frame
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+    good_event = (
+        struct.pack("<I", 2) + section.delta_pointer(1) + struct.pack("<ii", 3, 4)
+    )
+    stream = cobs_encode(b"\x01\x02") + cobs_encode(good_event)
+    report_trunc, out_trunc, _ = _run_with_meta(tmp_path, section, phdr, stream)
+    assert out_trunc == "[2] 3 and 4\n"
+    assert any("packet header" in e.message for e in report_trunc.errors)
+
+    # 3. Unknown type id in packet header: placeholder, drop_undecodable, and 'never'
+    bad_type_phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("frob", 2)])
+    ev = cobs_encode(b"\xab\xcd" + section.delta_pointer(1) + struct.pack("<ii", 1, 2))
+    report_ph, out_ph, _ = _run_with_meta(tmp_path, section, bad_type_phdr, ev)
+    assert report_ph.ok
+    assert out_ph == "[<frob: unknown type id: ab cd>] 1 and 2\n"
+
+    report_drop, out_drop, _ = _run_with_meta(
+        tmp_path, section, bad_type_phdr, ev, drop_undecodable=True
+    )
+    assert report_drop.ok
+    assert out_drop == ""
+    assert report_drop.dropped == 1
+
+    report_never, out_never, _ = _run_with_meta(
+        tmp_path,
+        section,
+        bad_type_phdr,
+        ev,
+        drop_undecodable=True,
+        packet_header_mode="never",
+    )
+    assert report_never.ok
+    assert out_never == "1 and 2\n"
+    assert report_never.dropped == 0
+
+    # 4. Bad format string in PHDR fails in 'line', succeeds in 'never'
+    bad_fmt_phdr = build_phdr_record(fmt_string="{99} ", args=[leaf("uint32_t", 4)])
+    ev_fmt = cobs_encode(
+        struct.pack("<I", 1) + section.delta_pointer(1) + struct.pack("<ii", 5, 6)
+    )
+    report_badfmt, out_badfmt, _ = _run_with_meta(
+        tmp_path, section, bad_fmt_phdr, ev_fmt
+    )
+    assert out_badfmt == ""
+    assert any(
+        "Failed to format packet header" in e.message for e in report_badfmt.errors
+    )
+
+    report_badfmt_never, out_badfmt_never, _ = _run_with_meta(
+        tmp_path,
+        section,
+        bad_fmt_phdr,
+        ev_fmt,
+        packet_header_mode="never",
+    )
+    assert report_badfmt_never.ok
+    assert out_badfmt_never == "5 and 6\n"
+
+
+def test_packet_header_debug_script_dumps_header_tree(tmp_path: Path):
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+    section = Section(
+        INT_RECORD,
+        mgic_version=(3, 0),
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+    )
+    stream = struct.pack("<I", 9) + section.delta_pointer(1) + struct.pack("<ii", 1, 2)
+    lines: list[str] = []
+    report, out, _ = _run_with_meta(
+        tmp_path, section, phdr, stream, debug_script=True, trace_sink=lines.append
+    )
+    assert report.ok
+    assert out == "[9] 1 and 2\n"
+    text = "\n".join(lines)
+    assert "PHDR:" in text
+    assert "header values [9]" in text
+    assert "values [1, 2]" in text

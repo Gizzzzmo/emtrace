@@ -22,10 +22,15 @@ from typing import Any
 from ..errors import Issue, Report
 from ..exe._lief import HAS_LIEF, lief_missing_error, parse_binary
 from ..stream.formatters import FORMATTERS
+from .loading import DEFAULT_META_SECTION
 from .records import (
+    KNOWN_VERSIONS,
     MAX_ALIGNMENT_POWER,
+    META_SECTION_TYPES,
     PTR_ENCODING_MGIC_DELTA,
+    TRACE_SECTION_TYPES,
     MgicRecord,
+    PacketHeaderRecord,
     ParsedRecord,
     TraceRecord,
     dump_record,
@@ -73,6 +78,13 @@ def _first_mgic(records: list[ParsedRecord]) -> MgicRecord | None:
     return None
 
 
+def _first_phdr(records: list[ParsedRecord]) -> PacketHeaderRecord | None:
+    for record in records:
+        if isinstance(record.value, PacketHeaderRecord):
+            return record.value
+    return None
+
+
 def _span_offset(record: ParsedRecord, label: str) -> tuple[int | None, int]:
     for span in record.spans:
         if span.label == label:
@@ -85,9 +97,61 @@ def _span_offset(record: ParsedRecord, label: str) -> tuple[int | None, int]:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _check_record_common(
+    record: ParsedRecord,
+    report: CheckReport,
+    *,
+    error_on_minor: bool,
+    path_prefix: tuple[str, ...] = (),
+) -> None:
+    for issue in record.issues:
+        if path_prefix:
+            report.add(
+                Issue(
+                    issue.severity,
+                    issue.message,
+                    issue.offset,
+                    issue.length,
+                    (*path_prefix, *issue.path),
+                )
+            )
+        else:
+            report.add(issue)
+    framing = record.framing
+    if framing is None:
+        return
+    base_path = (*path_prefix, record.label)
+    if error_on_minor and framing.newer_minor_than_known:
+        report.add(
+            Issue.error(
+                f"record version {framing.major}.{framing.minor} is newer than "
+                f"the versions known to this version of emtrace",
+                record.start + 8,
+                2,
+                base_path,
+            )
+        )
+    value = record.value
+    if (
+        isinstance(value, (TraceRecord, PacketHeaderRecord))
+        and value.formatter not in FORMATTERS
+    ):
+        offset, length = _span_offset(record, "formatter id")
+        report.add(
+            Issue.error(
+                f"unknown formatter_id={value.formatter} (expected one of "
+                f"{sorted(FORMATTERS)})",
+                offset,
+                length,
+                base_path,
+            )
+        )
+
+
 def check_section(
     data: bytes,
     *,
+    meta_data: bytes | None = None,
     error_on_minor: bool = False,
     debug_trace: DebugTrace | None = None,
 ) -> CheckReport:
@@ -97,33 +161,40 @@ def check_section(
     records = _parse_all(data, debug_trace)
 
     for record in records:
-        for issue in record.issues:
-            report.add(issue)
+        _check_record_common(record, report, error_on_minor=error_on_minor)
         framing = record.framing
-        if framing is None:
-            continue
-        if error_on_minor and framing.newer_minor_than_known:
+        if framing is not None and framing.record_type in META_SECTION_TYPES:
             report.add(
                 Issue.error(
-                    f"record version {framing.major}.{framing.minor} is newer than "
-                    f"the versions known to this version of emtrace",
-                    record.start + 8,
-                    2,
+                    f"{framing.type_name} record belongs in the metadata section "
+                    f"(.emtmeta), not in the trace section (.emtrace)",
+                    framing.type_offset,
+                    4,
                     (record.label,),
                 )
             )
-        value = record.value
-        if isinstance(value, TraceRecord) and value.formatter not in FORMATTERS:
-            offset, length = _span_offset(record, "formatter id")
-            report.add(
-                Issue.error(
-                    f"unknown formatter_id={value.formatter} (expected one of "
-                    f"{sorted(FORMATTERS)})",
-                    offset,
-                    length,
-                    (record.label,),
-                )
+
+    meta_records: list[ParsedRecord] = []
+    if meta_data is not None:
+        meta_bytes = bytes(meta_data)
+        if debug_trace is not None:
+            debug_trace("metadata section:")
+        meta_records = _parse_all(meta_bytes, debug_trace)
+        for record in meta_records:
+            _check_record_common(
+                record, report, error_on_minor=error_on_minor, path_prefix=(".emtmeta",)
             )
+            framing = record.framing
+            if framing is not None and framing.record_type in TRACE_SECTION_TYPES:
+                report.add(
+                    Issue.error(
+                        f"{framing.type_name} record belongs in the trace section "
+                        f"(.emtrace), not in the metadata section (.emtmeta)",
+                        framing.type_offset,
+                        4,
+                        (".emtmeta", record.label),
+                    )
+                )
 
     mgic_records = [
         r for r in records if r.framing is not None and r.framing.record_type == b"MGIC"
@@ -137,6 +208,36 @@ def check_section(
         )
 
     mgic = _first_mgic(records)
+    phdr_records = [
+        r
+        for r in meta_records
+        if r.framing is not None and r.framing.record_type == b"PHDR"
+    ]
+    if mgic is not None:
+        if mgic.has_packet_header:
+            if meta_data is None:
+                report.fail(
+                    "MGIC record declares a packet header, but no metadata section "
+                    "(.emtmeta) was found."
+                )
+            elif not phdr_records:
+                report.fail(
+                    "MGIC record declares a packet header, but no PHDR record was "
+                    "found in the metadata section."
+                )
+            elif len(phdr_records) > 1:
+                report.fail(
+                    f"Found {len(phdr_records)} PHDR records in the metadata section "
+                    f"(at offsets {[hex(r.start) for r in phdr_records]}), but the "
+                    f"spec demands at most one."
+                )
+        elif phdr_records:
+            report.fail(
+                f"Found {len(phdr_records)} PHDR record(s) in the metadata section "
+                f"(at offsets {[hex(r.start) for r in phdr_records]}), but the MGIC "
+                f"record does not declare a packet header."
+            )
+
     if mgic is None or mgic.alignment_power > MAX_ALIGNMENT_POWER:
         return report
 
@@ -199,6 +300,8 @@ class SectionSummary:
     common_alignment_power: int | None
     #: Number of errors found in the records (details via ``emtrace check``).
     num_errors: int = 0
+    #: First parsed PHDR record in the section, if any.
+    packet_header: PacketHeaderRecord | None = None
 
 
 def summarize_records(
@@ -222,7 +325,7 @@ def summarize_records(
         if framing is None:
             continue
         name = framing.type_name
-        if framing.record_type not in (b"MGIC", b"TRCE"):
+        if framing.record_type not in KNOWN_VERSIONS:
             name = f"unknown({name})"
         record_counts[name] += 1
         versions.setdefault(name, Counter())[f"{framing.major}.{framing.minor}"] += 1
@@ -242,6 +345,7 @@ def summarize_records(
         num_trace_points=num_trace_points,
         common_alignment_power=_common_alignment_power(record_starts),
         num_errors=num_errors,
+        packet_header=_first_phdr(records),
     )
 
 
@@ -384,6 +488,8 @@ class ArchiveDetails:
     best_power: int | None = None
     constrainers: list[str] = field(default_factory=list)
     unknown_alignment: list[str] = field(default_factory=list)
+    meta_section_name: str = DEFAULT_META_SECTION
+    with_meta: list[tuple[str, SectionSummary]] = field(default_factory=list)
 
 
 @dataclass
@@ -396,6 +502,9 @@ class BinaryDetails:
     content_len: int = 0
     summary: SectionSummary | None = None
     notes: list[str] = field(default_factory=list)
+    meta_section_name: str | None = None
+    meta_content_len: int | None = None
+    meta_summary: SectionSummary | None = None
 
 
 @dataclass
@@ -421,6 +530,8 @@ def inspect_path(
     path: Path,
     section_name: str,
     debug_trace: DebugTrace | None = None,
+    *,
+    meta_section_name: str = DEFAULT_META_SECTION,
 ) -> InspectReport:
     """Summarize the emtrace data in *path* (Tier 2).
 
@@ -439,11 +550,11 @@ def inspect_path(
 
     if input_type == "archive":
         report.archive = _inspect_archive_data(
-            resolved, section_name, report, debug_trace
+            resolved, section_name, meta_section_name, report, debug_trace
         )
     elif input_type in ("elf", "pe", "macho"):
         report.binary = _inspect_binary_data(
-            resolved, input_type, section_name, report, debug_trace
+            resolved, input_type, section_name, meta_section_name, report, debug_trace
         )
     else:
         report.raw = _inspect_raw_data(resolved, section_name, report, debug_trace)
@@ -453,6 +564,7 @@ def inspect_path(
 def _inspect_archive_data(
     path: Path,
     section_name: str,
+    meta_section_name: str,
     report: InspectReport,
     debug_trace: DebugTrace | None = None,
 ) -> ArchiveDetails | None:
@@ -462,41 +574,53 @@ def _inspect_archive_data(
         report.fail(str(e))
         return None
 
-    details = ArchiveDetails(members_total=len(members), section_name=section_name)
+    details = ArchiveDetails(
+        members_total=len(members),
+        section_name=section_name,
+        meta_section_name=meta_section_name,
+    )
     for name, content in members:
         elf = _parse_member_elf(content)
         if elf is None:
             continue
         for sec_name, section in _binary_sections(elf):
-            if sec_name != section_name:
-                continue
-            content_bytes = _section_content(section)
-            if content_bytes is None:
-                continue
-            if debug_trace is not None:
-                debug_trace(f"archive member {name}:")
-            summary = summarize_records(content_bytes, debug_trace)
-            alignment = _section_alignment(section)
-            sec_power = (
-                alignment.bit_length() - 1
-                if alignment is not None and alignment > 0
-                else None
-            )
-            rec_power = summary.common_alignment_power
-            if sec_power is not None and rec_power is not None:
-                member_power = min(sec_power, rec_power)
-            else:
-                member_power = sec_power if sec_power is not None else rec_power
-            details.with_emtrace.append(
-                ArchiveMemberEntry(
-                    name=name,
-                    alignment=alignment,
-                    summary=summary,
-                    section_power=sec_power,
-                    rec_power=rec_power,
-                    member_power=member_power,
+            if sec_name == section_name:
+                content_bytes = _section_content(section)
+                if content_bytes is None:
+                    continue
+                if debug_trace is not None:
+                    debug_trace(f"archive member {name}:")
+                summary = summarize_records(content_bytes, debug_trace)
+                alignment = _section_alignment(section)
+                sec_power = (
+                    alignment.bit_length() - 1
+                    if alignment is not None and alignment > 0
+                    else None
                 )
-            )
+                rec_power = summary.common_alignment_power
+                if sec_power is not None and rec_power is not None:
+                    member_power = min(sec_power, rec_power)
+                else:
+                    member_power = sec_power if sec_power is not None else rec_power
+                details.with_emtrace.append(
+                    ArchiveMemberEntry(
+                        name=name,
+                        alignment=alignment,
+                        summary=summary,
+                        section_power=sec_power,
+                        rec_power=rec_power,
+                        member_power=member_power,
+                    )
+                )
+            elif sec_name == meta_section_name:
+                meta_bytes = _section_content(section)
+                if meta_bytes is None:
+                    continue
+                if debug_trace is not None:
+                    debug_trace(f"archive member {name} ({meta_section_name}):")
+                details.with_meta.append(
+                    (name, summarize_records(meta_bytes, debug_trace))
+                )
 
     effective = [
         (e.member_power, e.name)
@@ -517,6 +641,7 @@ def _inspect_binary_data(
     path: Path,
     input_type: str,
     section_name: str,
+    meta_section_name: str,
     report: InspectReport,
     debug_trace: DebugTrace | None = None,
 ) -> BinaryDetails | None:
@@ -530,24 +655,36 @@ def _inspect_binary_data(
         return None
 
     section = None
+    meta_section = None
     for sec_name, sec in _binary_sections(binary):
-        if sec_name == section_name:
+        if sec_name == section_name and section is None:
             section = sec
-            break
-    if section is None:
+        elif sec_name == meta_section_name and meta_section is None:
+            meta_section = sec
+    if section is None and meta_section is None:
         report.fail(f"No '{section_name}' section found in {path}.")
         return None
 
-    content = _section_content(section)
-    if content is None:
-        report.fail(f"Unable to read section content of '{section_name}'.")
-        return None
+    details = BinaryDetails()
+    if section is not None:
+        content = _section_content(section)
+        if content is None:
+            report.fail(f"Unable to read section content of '{section_name}'.")
+            return None
+        details.summary = summarize_records(content, debug_trace)
+        details.alignment = _section_alignment(section)
+        details.content_len = len(content)
 
-    details = BinaryDetails(
-        summary=summarize_records(content, debug_trace),
-        alignment=_section_alignment(section),
-        content_len=len(content),
-    )
+    if meta_section is not None:
+        meta_content = _section_content(meta_section)
+        if meta_content is None:
+            report.fail(f"Unable to read section content of '{meta_section_name}'.")
+            return None
+        if debug_trace is not None:
+            debug_trace(f"section {meta_section_name}:")
+        details.meta_section_name = meta_section_name
+        details.meta_content_len = len(meta_content)
+        details.meta_summary = summarize_records(meta_content, debug_trace)
 
     if input_type == "elf":
         try:
@@ -558,10 +695,9 @@ def _inspect_binary_data(
         except AttributeError:
             pass
 
-    assert details.summary is not None
-    mgic = details.summary.mgic
-    if mgic is None:
+    if details.summary is None or details.summary.mgic is None:
         return details
+    mgic = details.summary.mgic
 
     power = mgic.alignment_power
     step = 2**power

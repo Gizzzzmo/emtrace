@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn, overload
 
-from ..section.records import TraceRecord
+from ..section.records import FormattedRecord
 from .framing import ByteNode, FramedEvent
 from .values import Char, MyDict, MyList, Placeholder, SChar
 
@@ -81,13 +81,13 @@ class DecodeContext:
     def __init__(
         self,
         registry: TypeRegistry,
-        record: TraceRecord,
+        record: FormattedRecord,
         problems: list[DecodeProblem],
         path: tuple[str, ...] = (),
     ) -> None:
         self.registry: TypeRegistry = registry
-        #: The trace record the decoded event belongs to.
-        self.record: TraceRecord = record
+        #: The trace or packet-header record the decoded event belongs to.
+        self.record: FormattedRecord = record
         #: Byte order of the values (that of the trace record).
         self.byteorder: Literal["little", "big"] = record.byteorder
         #: Breadcrumbs of the value being decoded, e.g. ``("arg 0", "[2]")``.
@@ -196,7 +196,7 @@ class TypeRegistry:
         except Exception as e:  # noqa: BLE001  # user decoders must not abort decoding
             return ctx.placeholder(node, f"decoder raised {type(e).__name__}: {e}")
 
-    def decode_args(self, event: FramedEvent, record: TraceRecord) -> DecodedArgs:
+    def decode_args(self, event: FramedEvent, record: FormattedRecord) -> DecodedArgs:
         """Decode all (framed) arguments of *event*."""
         problems: list[DecodeProblem] = []
         ctx = DecodeContext(self, record, problems)

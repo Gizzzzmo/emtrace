@@ -112,6 +112,95 @@ def test_run_parser_accepts_pointer_address_options() -> None:
     assert args.section_address == 4_194_304
 
 
+def test_cli_parsers_accept_meta_and_packet_header_options() -> None:
+    parser = build_parser()
+    run_args = parser.parse_args(
+        [
+            "run",
+            "prog",
+            "--meta-section-name",
+            ".mymeta",
+            "--meta-file",
+            "meta.bin",
+            "--packet-header",
+            "always",
+        ]
+    )
+    assert run_args.meta_section_name == ".mymeta"
+    assert run_args.meta_file == "meta.bin"
+    assert run_args.packet_header == "always"
+
+    default_run = parser.parse_args(["run", "prog"])
+    assert default_run.meta_section_name == ".emtmeta"
+    assert default_run.meta_file is None
+    assert default_run.packet_header == "line"
+
+    for cmd in ("check", "export"):
+        parsed = parser.parse_args(
+            [cmd, "prog", "--meta-section-name", ".m", "--meta-file", "m.bin"]
+        )
+        assert parsed.meta_section_name == ".m"
+        assert parsed.meta_file == "m.bin"
+
+    for cmd in ("inspect", "strip", "nonload"):
+        parsed = parser.parse_args([cmd, "prog", "--meta-section-name", ".m"])
+        assert parsed.meta_section_name == ".m"
+
+
+def test_check_and_export_with_meta_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from emtrace.section.records import MGIC_FLAG_PACKET_HEADER
+
+    from .builders import build_mgic_record, build_phdr_record, build_trce_record, leaf
+
+    mgic = build_mgic_record(
+        ptr_encoding_id=2, flags=MGIC_FLAG_PACKET_HEADER, magic_version=(3, 0)
+    )
+    trce = build_trce_record("hi\n", formatter_id=1)
+    phdr = build_phdr_record("[{0}] ", args=[leaf("uint32_t", 4)])
+
+    sec_path = tmp_path / "emtrace.bin"
+    meta_path = tmp_path / "emtmeta.bin"
+    _ = sec_path.write_bytes(mgic + trce)
+    _ = meta_path.write_bytes(phdr)
+
+    check_args = SimpleNamespace(
+        input=str(sec_path),
+        format="binary",
+        section_name=".emtrace",
+        meta_section_name=".emtmeta",
+        meta_file=str(meta_path),
+        error_on_minor=False,
+        debug_script=False,
+    )
+    assert read_cmds.cmd_check(check_args) == 0
+    assert "check passed." in capsys.readouterr().err
+
+    export_args = SimpleNamespace(
+        input=str(sec_path),
+        format="binary",
+        section_name=".emtrace",
+        meta_section_name=".emtmeta",
+        meta_file=str(meta_path),
+        output="-",
+        debug_script=False,
+    )
+    assert read_cmds.cmd_export(export_args) == 0
+    exported = json.loads(capsys.readouterr().out)
+    assert exported["packet_header"]["fmt_string"] == "[{0}] "
+
+    # An invalid PHDR in meta_file prints its hexdump against meta_file, not sec_path.
+    bad_meta = tmp_path / "bad_meta.bin"
+    _ = bad_meta.write_bytes(build_phdr_record(formatter_id=99))
+    bad_check_args = SimpleNamespace(**{**vars(check_args), "meta_file": str(bad_meta)})
+    assert read_cmds.cmd_check(bad_check_args) == 1
+    stderr = capsys.readouterr().err
+    assert ".emtmeta" in stderr
+    assert "unknown formatter_id=99" in stderr
+    assert "^^" in stderr
+
+
 def test_check_exe_format_requires_lief(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

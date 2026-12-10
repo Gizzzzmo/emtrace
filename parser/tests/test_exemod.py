@@ -15,9 +15,9 @@ from typing import Any
 import pytest
 from emtrace.exe import edit, elf_backend
 from emtrace.exe.exemod import ExeError, ExeImage, SectionNotFoundError
-from emtrace.section.records import find_mgic
+from emtrace.section.records import MGIC_FLAG_PACKET_HEADER, find_mgic
 
-from .builders import build_mgic_record, build_trce_record
+from .builders import build_mgic_record, build_phdr_record, build_trce_record, leaf
 
 lief = pytest.importorskip("lief")
 
@@ -831,3 +831,107 @@ def test_edit_strip_roundtrip(tmp_path: Path) -> None:
     out = _write(tmp_path, "out", report.data)
     assert not ExeImage.open(out).has_section(".emtrace")
     assert exe.read_bytes() != report.data  # the input file itself is untouched
+
+
+def _add_emtmeta_to_elf(tmp_path: Path, meta_bytes: bytes) -> Path:
+    """Create a linked ELF containing both .emtrace (MGIC v3 + TRCE) and .emtmeta."""
+    base = _write(tmp_path, "base.so", build_test_exe())
+    parsed = lief.ELF.parse(str(base))
+    assert parsed is not None
+    old_emtrace = parsed.get_section(".emtrace")
+    assert old_emtrace is not None
+    parsed.remove(old_emtrace, clear=True)
+
+    mgic = build_mgic_record(
+        alignment_power=0,
+        ptr_encoding_id=2,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    trce = build_trce_record("msg={0}\n", args=[leaf("int", 4)])
+
+    emtrace_sec = lief.ELF.Section(".emtrace", lief.ELF.Section.TYPE.PROGBITS)
+    emtrace_sec.flags = lief.ELF.Section.FLAGS.ALLOC
+    emtrace_sec.alignment = 1
+    emtrace_sec.content = list(mgic + trce)
+    _ = parsed.add(emtrace_sec, loaded=True)
+
+    meta_sec = lief.ELF.Section(".emtmeta", lief.ELF.Section.TYPE.PROGBITS)
+    meta_sec.flags = lief.ELF.Section.FLAGS.ALLOC
+    meta_sec.alignment = 1
+    meta_sec.content = list(meta_bytes)
+    _ = parsed.add(meta_sec, loaded=True)
+    return _write(tmp_path, "with_meta.so", bytes(parsed.write_to_bytes()))
+
+
+def test_edit_strip_and_nonload_handle_emtmeta(tmp_path: Path) -> None:
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+    exe = _add_emtmeta_to_elf(tmp_path, phdr)
+
+    # nonload marks both .emtrace and .emtmeta non-loadable in one rebuild.
+    nl = edit.nonload_binary(exe, ".emtrace")
+    assert nl.ok and nl.changed
+    assert nl.extra_sections == [".emtmeta"]
+    assert nl.data is not None
+    nl_path = _write(tmp_path, "nonloaded.so", nl.data)
+    parsed_nl = lief.ELF.parse(str(nl_path))
+    assert parsed_nl is not None
+    for sec_name in (".emtrace", ".emtmeta"):
+        sec = parsed_nl.get_section(sec_name)
+        assert sec is not None
+        assert not sec.has(lief.ELF.Section.FLAGS.ALLOC)
+        assert int(sec.virtual_address) == 0
+
+    # strip removes both .emtrace and .emtmeta and clears their contents.
+    st = edit.strip_binary(exe, ".emtrace")
+    assert st.ok
+    assert st.extra_sections == [".emtmeta"]
+    assert st.data is not None
+    assert b"MGIC" not in st.data
+    assert b"PHDR" not in st.data
+    st_path = _write(tmp_path, "stripped.so", st.data)
+    st_img = ExeImage.open(st_path)
+    assert not st_img.has_section(".emtrace")
+    assert not st_img.has_section(".emtmeta")
+
+
+def test_elf_with_emtmeta_loads_and_decodes_end_to_end(tmp_path: Path) -> None:
+    from io import BytesIO
+
+    from emtrace.section.export import export_section
+    from emtrace.section.inspector import check_section
+    from emtrace.section.loading import load_section
+    from emtrace.stream.engine import emtrace
+
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+    exe = _add_emtmeta_to_elf(tmp_path, phdr)
+
+    loaded = load_section(exe, "elf", ".emtrace")
+    assert loaded.ok and loaded.data is not None and loaded.meta_data is not None
+    assert check_section(loaded.data, meta_data=loaded.meta_data).ok
+
+    exported = export_section(loaded.data, meta_data=loaded.meta_data)
+    assert exported.ok and exported.output is not None
+    assert exported.output["packet_header"] is not None
+
+    # Decode a runtime stream directly from the ELF (both .emtrace and .emtmeta
+    # are read transparently via LIEF).
+    mgic_len = len(
+        build_mgic_record(
+            alignment_power=0,
+            ptr_encoding_id=2,
+            flags=MGIC_FLAG_PACKET_HEADER,
+            magic_version=(3, 0),
+        )
+    )
+    from .builders import encode_delta_pointer
+
+    stream = (
+        struct.pack("<I", 7)
+        + encode_delta_pointer(mgic_len, 0, 0)
+        + struct.pack("<i", 123)
+    )
+    out = bytearray()
+    report = emtrace(exe, "elf", istream=BytesIO(stream).read, ostream=out.extend)
+    assert report.ok, report.errors
+    assert out == b"[7] msg=123\n"

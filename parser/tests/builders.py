@@ -119,6 +119,7 @@ def build_mgic_record(
     alignment_power: int = 0,
     encoding_id: int = 0,
     ptr_encoding_id: int = 1,
+    flags: int = 0,
     magic_version: tuple[int, int] = (1, 0),
     prefix: bytes = b"",
     layout: Layout | None = None,
@@ -127,6 +128,8 @@ def build_mgic_record(
     payload = MAGIC_CONSTANT + bytes([ptr_size, alignment_power, encoding_id])
     if magic_version[0] >= 2:
         payload += bytes([ptr_encoding_id])
+    if magic_version[0] >= 3:
+        payload += bytes([flags])
     record = _build(
         b"MGIC",
         lambda _offset: payload,
@@ -186,34 +189,26 @@ def entry_from(arg: TypeNode | Arg | Child | Entry, named: bool = False) -> Entr
     return Entry(type_id, size, flag, 0, "", [entry_from(c, True) for c in children])
 
 
-def build_trce_record(
-    fmt_string: str = "hello",
-    formatter_id: int = 0,
-    file: str = "test.c",
-    line: int = 42,
-    args: Sequence[TypeNode | Arg | Entry] | None = None,
-    size_t_size: int = 8,
-    byteorder: Byteorder = "little",
-    trace_version: tuple[int, int] = (3, 0),
-    runtime_version: tuple[int, int] | None = None,
-    prefix: bytes = b"",
-    layout: Layout | None = None,
-    string_gap: int = 0,
+def _build_formatted_record(
+    record_type: bytes,
+    version: tuple[int, int],
+    *,
+    has_runtime_version: bool,
+    has_padding: bool,
+    fmt_string: str,
+    formatter_id: int,
+    file: str,
+    line: int,
+    args: Sequence[TypeNode | Arg | Entry] | None,
+    size_t_size: int,
+    byteorder: Byteorder,
+    runtime_version: tuple[int, int],
+    prefix: bytes,
+    layout: Layout | None,
+    string_gap: int,
 ) -> bytes:
-    """Build a spec-correct TRCE record, prefixed with *prefix*.
-
-    *args* are TypeNodes or old-style ``(type_id, size, flag, children)``
-    tuples, whose children are ``(name, type_id, size, flag, grandchildren)``.
-    The runtime data version defaults to the record version (for records of
-    version 2.0 and newer). *string_gap* bytes are inserted between the
-    layout table and the strings.
-    """
     entries = [entry_from(a) for a in (args or [])]
     sz = size_t_size
-    has_runtime_version = trace_version[0] >= 2
-    has_padding = trace_version[0] >= 3
-    if runtime_version is None:
-        runtime_version = trace_version if has_runtime_version else (1, 0)
 
     per_entry = 4 + int(has_padding)
 
@@ -281,15 +276,94 @@ def build_trce_record(
         return bytes(out)
 
     record = _build(
-        b"TRCE",
+        record_type,
         make_payload,
         payload_len,
         sz,
         byteorder,
-        trace_version,
+        version,
         layout or Layout(),
     )
     return bytes(prefix) + record
+
+
+def build_trce_record(
+    fmt_string: str = "hello",
+    formatter_id: int = 0,
+    file: str = "test.c",
+    line: int = 42,
+    args: Sequence[TypeNode | Arg | Entry] | None = None,
+    size_t_size: int = 8,
+    byteorder: Byteorder = "little",
+    trace_version: tuple[int, int] = (3, 0),
+    runtime_version: tuple[int, int] | None = None,
+    prefix: bytes = b"",
+    layout: Layout | None = None,
+    string_gap: int = 0,
+) -> bytes:
+    """Build a spec-correct TRCE record, prefixed with *prefix*.
+
+    *args* are TypeNodes or old-style ``(type_id, size, flag, children)``
+    tuples, whose children are ``(name, type_id, size, flag, grandchildren)``.
+    The runtime data version defaults to the record version (for records of
+    version 2.0 and newer). *string_gap* bytes are inserted between the
+    layout table and the strings.
+    """
+    has_runtime_version = trace_version[0] >= 2
+    has_padding = trace_version[0] >= 3
+    if runtime_version is None:
+        runtime_version = trace_version if has_runtime_version else (1, 0)
+    return _build_formatted_record(
+        b"TRCE",
+        trace_version,
+        has_runtime_version=has_runtime_version,
+        has_padding=has_padding,
+        fmt_string=fmt_string,
+        formatter_id=formatter_id,
+        file=file,
+        line=line,
+        args=args,
+        size_t_size=size_t_size,
+        byteorder=byteorder,
+        runtime_version=runtime_version,
+        prefix=prefix,
+        layout=layout,
+        string_gap=string_gap,
+    )
+
+
+def build_phdr_record(
+    fmt_string: str = "[{0}] ",
+    formatter_id: int = 0,
+    file: str = "header.c",
+    line: int = 1,
+    args: Sequence[TypeNode | Arg | Entry] | None = None,
+    size_t_size: int = 8,
+    byteorder: Byteorder = "little",
+    phdr_version: tuple[int, int] = (1, 0),
+    runtime_version: tuple[int, int] = (3, 0),
+    prefix: bytes = b"",
+    layout: Layout | None = None,
+    string_gap: int = 0,
+) -> bytes:
+    """Build a spec-correct PHDR record, prefixed with *prefix*."""
+    return _build_formatted_record(
+        b"PHDR",
+        phdr_version,
+        has_runtime_version=True,
+        has_padding=True,
+        fmt_string=fmt_string,
+        formatter_id=formatter_id,
+        file=file,
+        line=line,
+        args=args,
+        size_t_size=size_t_size,
+        byteorder=byteorder,
+        runtime_version=runtime_version,
+        prefix=prefix,
+        layout=layout,
+        string_gap=string_gap,
+    )
 
 
 def build_section(records: Sequence[bytes], alignment_power: int = 0) -> bytes:

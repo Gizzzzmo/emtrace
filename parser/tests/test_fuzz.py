@@ -26,9 +26,12 @@ from emtrace.errors import Issue
 from emtrace.section.export import export_section
 from emtrace.section.inspector import check_section, summarize_records
 from emtrace.section.records import (
+    MGIC_FLAG_PACKET_HEADER,
+    PacketHeaderRecord,
     TraceRecord,
     dump_record,
     find_mgic,
+    find_phdr,
     iter_records,
     parse_record,
 )
@@ -54,6 +57,7 @@ from .builders import (
     Layout,
     RawValue,
     build_mgic_record,
+    build_phdr_record,
     build_section,
     build_trce_record,
     cobs_encode,
@@ -562,3 +566,103 @@ def test_cobs_passthrough_resynchronizes_across_escaped_null_after_error(
     out = _run(section, stream)
     expected = f"{a}+{b}\n{a ^ 1}+{b ^ 1}\n".encode()
     assert out.endswith(expected)
+
+
+@st.composite
+def phdr_records(draw: st.DrawFn) -> tuple[bytes, dict[str, Any]]:
+    """A valid PHDR record, and the parameters it was built from."""
+    params: dict[str, Any] = {
+        "fmt_string": draw(c_strings),
+        "formatter_id": draw(st.integers(0, 2)),
+        "file": draw(c_strings),
+        "line": draw(st.integers(0, 2**16)),
+        "args": draw(st.lists(type_trees, max_size=3)),
+        "size_t_size": draw(st.sampled_from([1, 2, 4, 8])),
+        "byteorder": draw(byteorders),
+        "layout": draw(layouts),
+        "string_gap": draw(st.integers(0, 4)),
+    }
+    try:
+        record = build_phdr_record(**params)
+    except (ValueError, OverflowError):
+        reject()
+    return record, params
+
+
+@given(phdr_records())
+def test_valid_phdr_records_round_trip(built: tuple[bytes, dict[str, Any]]):
+    record, params = built
+    parsed = parse_record(record, 0)
+    assert parsed.issues == []
+    value = parsed.value
+    assert isinstance(value, PacketHeaderRecord)
+    assert value.fmt_string == params["fmt_string"]
+    assert value.formatter == params["formatter_id"]
+    assert value.file == params["file"]
+    assert value.line == params["line"]
+    assert value.args == _normalized(params["args"])
+    assert PacketHeaderRecord.from_dict(value.to_dict()) == value
+    found = find_phdr(b"\xa5" * 7 + record + b"\x5a" * 5)
+    assert [r.start for r in found if r.ok] == [7]
+
+
+@st.composite
+def packet_header_streams(draw: st.DrawFn) -> tuple[bytes, bytes, bytes]:
+    """A v3 section, .emtmeta with PHDR, and a (possibly corrupted) stream."""
+    encoding_id = draw(st.integers(0, 2))
+    phdr_bytes, phdr_params = draw(phdr_records())
+    phdr_args: list[TypeNode] = _normalized(phdr_params["args"])
+    phdr_bo = phdr_params["byteorder"]
+    built = draw(st.lists(trace_records(), max_size=3))
+    records = [
+        build_mgic_record(
+            ptr_size=4,
+            encoding_id=encoding_id,
+            alignment_power=2,
+            ptr_encoding_id=2,
+            flags=MGIC_FLAG_PACKET_HEADER,
+            magic_version=(3, 0),
+        )
+    ]
+    records += [r for r, _ in built]
+    section = build_section(records, 2)
+    offsets = record_offsets(records, 2)
+    events: list[bytes] = []
+    for _ in range(draw(st.integers(0, 4))):
+        if len(records) > 1 and draw(st.booleans()):
+            hdr_payload = b""
+            for arg in phdr_args:
+                try:
+                    hdr_payload += encode_value(arg, draw(raw_values(arg)), phdr_bo)
+                except AmbiguousValue:
+                    hdr_payload += b"\x00"
+            index = draw(st.integers(1, len(records) - 1))
+            args: list[TypeNode] = _normalized(built[index - 1][1]["args"])
+            trce_bo = built[index - 1][1]["byteorder"]
+            payload = b""
+            for arg in args:
+                try:
+                    payload += encode_value(arg, draw(raw_values(arg)), trce_bo)
+                except AmbiguousValue:
+                    payload += b"\x00"
+            events.append(
+                hdr_payload
+                + encode_delta_pointer(offsets[index], offsets[0], 2)
+                + payload
+            )
+        else:
+            events.append(draw(st.binary(max_size=24)))
+    stream = _encode_stream(draw, encoding_id, events)
+    if draw(st.booleans()):
+        stream = draw(corrupted(stream))
+    return section, phdr_bytes, stream
+
+
+@given(packet_header_streams(), st.sampled_from(["line", "always", "never"]))
+def test_engine_is_total_on_packet_header_streams(
+    bundle: tuple[bytes, bytes, bytes], mode: Literal["line", "always", "never"]
+):
+    section, meta, stream = bundle
+    meta_path = _TMP / "meta.bin"
+    _ = meta_path.write_bytes(meta)
+    _ = _run(section, stream, meta_file=meta_path, packet_header_mode=mode)

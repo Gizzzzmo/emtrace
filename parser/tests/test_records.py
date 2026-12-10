@@ -9,13 +9,16 @@ from emtrace.section.records import (
     FRAMING_SIZE,
     MAGIC_CONSTANT,
     MAX_NESTING_DEPTH,
+    MGIC_FLAG_PACKET_HEADER,
     PTR_ENCODING_CALIBRATED,
     PTR_ENCODING_MGIC_DELTA,
     MgicRecord,
+    PacketHeaderRecord,
     TraceRecord,
     detect_byteorder,
     dump_record,
     find_mgic,
+    find_phdr,
     iter_records,
     parse_record,
     supported_version,
@@ -26,6 +29,7 @@ from .builders import (
     Entry,
     Layout,
     build_mgic_record,
+    build_phdr_record,
     build_trce_record,
     composite,
     leaf,
@@ -607,3 +611,110 @@ def test_dump_record_includes_annotated_field_labels() -> None:
     text = "\n".join(lines)
     assert "format string" in text
     assert "arg 0 › type id" in text
+
+
+def test_mgic_v3_reads_flags_and_round_trips() -> None:
+    for flags, expected_header in ((0, False), (MGIC_FLAG_PACKET_HEADER, True)):
+        data = build_mgic_record(
+            ptr_size=0,
+            alignment_power=8,
+            encoding_id=1,
+            ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+            flags=flags,
+            magic_version=(3, 0),
+        )
+        parsed = parse_record(data, 0)
+        assert parsed.ok, parsed.errors
+        assert isinstance(parsed.value, MgicRecord)
+        assert parsed.value.version == (3, 0)
+        assert parsed.value.flags == flags
+        assert parsed.value.has_packet_header is expected_header
+        assert (
+            parsed.value.to_dict()
+            == MgicRecord.from_dict(parsed.value.to_dict()).to_dict()
+        )
+
+
+def test_mgic_v3_rejects_unknown_flag_bits() -> None:
+    for bad_flags in (0x02, 0x03, 0x80, 0xFF):
+        data = build_mgic_record(
+            ptr_size=4,
+            ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+            flags=bad_flags,
+            magic_version=(3, 0),
+        )
+        payload = data[5]
+        parsed = parse_record(data, 0)
+        assert isinstance(parsed.value, MgicRecord)
+        assert not parsed.ok
+        assert any(
+            f"unknown flags={bad_flags:#x}" in issue.message
+            and issue.offset == payload + 36
+            for issue in parsed.errors
+        )
+
+
+def test_mgic_v3_payload_must_contain_flags_byte() -> None:
+    # A v3 framing with only the 36-byte v2 payload is truncated.
+    full = build_mgic_record(
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA, magic_version=(3, 0)
+    )
+    payload = full[5]
+    truncated = _resize_record(full, payload + 36)
+    parsed = parse_record(truncated, 0)
+    assert parsed.value is None
+    assert any("payload truncated" in issue.message for issue in parsed.errors)
+
+
+def test_phdr_parses_and_round_trips() -> None:
+    tree = composite("pair", 1, [leaf("uint32_t", 4, name="seq", padding=2)])
+    data = build_phdr_record(
+        fmt_string="[{0.seq} {1:.2f}] ",
+        formatter_id=0,
+        file="main.c",
+        line=17,
+        args=[tree, leaf("double", 8)],
+        size_t_size=4,
+        byteorder="big",
+    )
+    parsed = parse_record(data, 0)
+    assert parsed.ok, parsed.errors
+    assert isinstance(parsed.value, PacketHeaderRecord)
+    assert not isinstance(parsed.value, TraceRecord)
+    assert parsed.value.version == (1, 0)
+    assert parsed.value.runtime_data_version == (3, 0)
+    assert parsed.value.byteorder == "big"
+    assert parsed.value.size_t_size == 4
+    assert parsed.value.fmt_string == "[{0.seq} {1:.2f}] "
+    assert parsed.value.file == "main.c"
+    assert parsed.value.line == 17
+    assert len(parsed.value.args) == 2
+    assert parsed.value.args[0].children[0].padding == 2
+    assert PacketHeaderRecord.from_dict(parsed.value.to_dict()) == parsed.value
+
+
+def test_phdr_version_handling() -> None:
+    minor_higher = parse_record(build_phdr_record(phdr_version=(1, 4)), 0)
+    assert minor_higher.ok
+    assert (
+        minor_higher.framing is not None and minor_higher.framing.newer_minor_than_known
+    )
+
+    unsupported = parse_record(build_phdr_record(phdr_version=(2, 0)), 0)
+    assert unsupported.value is None
+    assert any(
+        "unsupported record version 2.0" in e.message for e in unsupported.errors
+    )
+
+
+def test_find_phdr_ignores_decoys_and_finds_valid_records() -> None:
+    phdr1 = build_phdr_record(fmt_string="first ", args=[leaf("uint32_t", 4)])
+    phdr2 = build_phdr_record(fmt_string="second ", args=[])
+    decoy = b"EMT\x0a\x0e\x16\x12\x04\x01\x00PHDR\x00\x00\x00\x00\xff\xff\xff\xff"
+    blob = b"junkPHDR" + decoy + b"\xde\xad" + phdr1 + b"middle" + phdr2
+    found = find_phdr(blob)
+    assert len(found) == 2
+    assert all(r.ok and isinstance(r.value, PacketHeaderRecord) for r in found)
+    assert [
+        r.value.fmt_string for r in found if isinstance(r.value, PacketHeaderRecord)
+    ] == ["first ", "second "]

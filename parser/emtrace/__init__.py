@@ -33,7 +33,13 @@ from .section.inspector import (
     inspect_path,
 )
 from .section.loading import FormatInfoResult, TraceInfoFormat, load_format_info
-from .section.records import MgicRecord, ParsedRecord, TraceRecord, iter_records
+from .section.records import (
+    MgicRecord,
+    PacketHeaderRecord,
+    ParsedRecord,
+    TraceRecord,
+    iter_records,
+)
 from .section.type_tree import Size, TypeNode
 from .stream.decoding import (
     DecodeContext,
@@ -41,7 +47,7 @@ from .stream.decoding import (
     TypeRegistry,
     default_registry,
 )
-from .stream.engine import RunReport, emtrace
+from .stream.engine import PacketHeaderMode, RunReport, emtrace
 from .stream.framing import ByteNode
 from .stream.values import MyDict, MyList, Placeholder
 
@@ -64,6 +70,8 @@ __all__ = [
     "MyList",
     "NonloadReport",
     "NotSupportedError",
+    "PacketHeaderMode",
+    "PacketHeaderRecord",
     "ParsedRecord",
     "Placeholder",
     "RawDetails",

@@ -14,10 +14,12 @@ from emtrace.section.inspector import (
     _parse_archive,
     _parse_member_elf,
     check_section,
+    inspect_path,
     summarize_records,
 )
+from emtrace.section.records import MGIC_FLAG_PACKET_HEADER, PTR_ENCODING_MGIC_DELTA
 
-from .builders import build_mgic_record, build_trce_record, leaf
+from .builders import build_mgic_record, build_phdr_record, build_trce_record, leaf
 
 # ─────────────────────────────────────────────────────────────────────────────
 # _check
@@ -25,9 +27,12 @@ from .builders import build_mgic_record, build_trce_record, leaf
 
 
 def run_check(
-    data: bytes, *, error_on_minor: bool = False
+    data: bytes,
+    *,
+    meta_data: bytes | None = None,
+    error_on_minor: bool = False,
 ) -> tuple[list[str], list[str]]:
-    report = check_section(data, error_on_minor=error_on_minor)
+    report = check_section(data, meta_data=meta_data, error_on_minor=error_on_minor)
     return (
         [issue.describe() for issue in report.warnings],
         [issue.describe() for issue in report.errors],
@@ -216,6 +221,128 @@ def test_check_trce_bad_formatter():
     assert any("unknown formatter_id=9" in e for e in errors)
 
 
+def test_check_v3_without_packet_header():
+    mgic = build_mgic_record(
+        alignment_power=0,
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=0,
+        magic_version=(3, 0),
+    )
+    data = mgic + build_trce_record()
+    _, errors = run_check(data)
+    assert errors == []
+    _, errors_empty_meta = run_check(data, meta_data=b"")
+    assert errors_empty_meta == []
+
+
+def test_check_v3_with_valid_packet_header_ignores_meta_alignment_and_ptr_bound():
+    mgic = build_mgic_record(
+        ptr_size=1,
+        alignment_power=8,
+        ptr_encoding_id=1,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    # .emtmeta record starts at an unaligned offset well past the 1-byte ptr bound:
+    # must pass because .emtmeta is never pointer-addressed.
+    meta = b"\x00" * 513 + build_phdr_record(args=[leaf("uint32_t", 4)])
+    _, errors = run_check(mgic, meta_data=meta)
+    assert errors == []
+
+
+def test_check_v3_packet_header_consistency_errors():
+    mgic_with_hdr = build_mgic_record(
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    mgic_no_hdr = build_mgic_record(
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=0,
+        magic_version=(3, 0),
+    )
+    phdr = build_phdr_record(args=[leaf("uint32_t", 4)])
+
+    _, errors = run_check(mgic_with_hdr, meta_data=None)
+    assert any("no metadata section" in e for e in errors)
+
+    _, errors = run_check(mgic_with_hdr, meta_data=b"")
+    assert any("no PHDR record was found" in e for e in errors)
+
+    _, errors = run_check(mgic_with_hdr, meta_data=phdr + phdr)
+    assert any("Found 2 PHDR records" in e for e in errors)
+
+    _, errors = run_check(mgic_no_hdr, meta_data=phdr)
+    assert any("does not declare a packet header" in e for e in errors)
+
+
+def test_check_rejects_records_in_wrong_section():
+    mgic = build_mgic_record(
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=0,
+        magic_version=(3, 0),
+    )
+    phdr = build_phdr_record(args=[leaf("uint32_t", 4)])
+    trce = build_trce_record()
+
+    _, errors = run_check(mgic + phdr)
+    assert any("belongs in the metadata section" in e for e in errors)
+
+    _, errors = run_check(mgic, meta_data=trce)
+    assert any("belongs in the trace section" in e for e in errors)
+
+
+def test_check_phdr_bad_formatter_and_error_on_minor():
+    mgic = build_mgic_record(
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    bad_fmt = build_phdr_record(formatter_id=99)
+    _, errors = run_check(mgic, meta_data=bad_fmt)
+    assert any(".emtmeta" in e and "unknown formatter_id=99" in e for e in errors)
+
+    newer_minor = build_phdr_record(phdr_version=(1, 2))
+    _, default_errors = run_check(mgic, meta_data=newer_minor)
+    _, strict_errors = run_check(mgic, meta_data=newer_minor, error_on_minor=True)
+    assert default_errors == []
+    assert any(".emtmeta" in e and "version 1.2 is newer" in e for e in strict_errors)
+
+
+def test_export_and_load_with_packet_header():
+    mgic = build_mgic_record(
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    trce = build_trce_record(fmt_string="msg {0}", args=[leaf("int", 4)])
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+
+    report = export_section(mgic + trce, meta_data=phdr)
+    assert report.ok, report.errors
+    assert report.output is not None
+    assert report.output["packet_header"] is not None
+
+    loaded = load_export(report.output)
+    assert loaded.ok, loaded.errors
+    assert loaded.mgic is not None and loaded.mgic.has_packet_header
+    assert loaded.packet_header is not None
+    assert loaded.packet_header.fmt_string == "[{0}] "
+    assert len(loaded.records) == 1
+
+    # Missing meta_data when MGIC requires a header fails export.
+    missing = export_section(mgic + trce)
+    assert not missing.ok
+    assert any("no metadata section" in e.message for e in missing.errors)
+
+    # Inconsistent JSON export is rejected by load_export.
+    bad_doc = dict(report.output)
+    bad_doc["packet_header"] = None
+    bad_loaded = load_export(bad_doc)
+    assert not bad_loaded.ok
+    assert any("'packet_header' is missing" in e.message for e in bad_loaded.errors)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # summarize_records
 # ─────────────────────────────────────────────────────────────────────────────
@@ -320,19 +447,33 @@ def test_load_export_rejects_missing_different_or_malformed_documents(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def build_minimal_elf_o(emtrace_content: bytes, sh_addralign: int) -> bytes:
-    """Build a minimal 64-bit little-endian ET_REL ELF with one .emtrace section."""
-    shstrtab = b"\x00.emtrace\x00.shstrtab\x00"
-    name_emtrace = 1
-    name_shstrtab = 1 + len(b".emtrace\x00")
+def build_minimal_elf_o_sections(
+    sections: list[tuple[str, bytes, int]],
+) -> bytes:
+    """Build a minimal 64-bit little-endian ET_REL ELF with the given sections."""
+    shstrtab = bytearray(b"\x00")
+    name_offsets: list[int] = []
+    for name, _, _ in sections:
+        name_offsets.append(len(shstrtab))
+        shstrtab.extend(name.encode("ascii") + b"\x00")
+    name_shstrtab = len(shstrtab)
+    shstrtab.extend(b".shstrtab\x00")
 
     ehdr_size = 64
     shentsize = 64
-    emtrace_off = ehdr_size
-    padded = emtrace_content + b"\x00" * ((8 - len(emtrace_content) % 8) % 8)
-    shstrtab_off = emtrace_off + len(padded)
-    shoff = (shstrtab_off + len(shstrtab) + 7) & ~7
-    shnum = 3  # null, .emtrace, .shstrtab
+    body = bytearray()
+    sec_offsets: list[int] = []
+    for _, content, _ in sections:
+        pad = (-len(body)) % 8
+        body.extend(b"\x00" * pad)
+        sec_offsets.append(ehdr_size + len(body))
+        body.extend(content)
+    body.extend(b"\x00" * ((-len(body)) % 8))
+    shstrtab_off = ehdr_size + len(body)
+    body.extend(shstrtab)
+    body.extend(b"\x00" * ((-len(body)) % 8))
+    shoff = ehdr_size + len(body)
+    shnum = 1 + len(sections) + 1  # null + user sections + .shstrtab
 
     ehdr = struct.pack(
         "<16sHHIQQQIHHHHHH",
@@ -349,7 +490,7 @@ def build_minimal_elf_o(emtrace_content: bytes, sh_addralign: int) -> bytes:
         0,  # e_phnum
         shentsize,  # e_shentsize
         shnum,  # e_shnum
-        2,  # e_shstrndx
+        shnum - 1,  # e_shstrndx
     )
 
     def shdr(
@@ -359,20 +500,18 @@ def build_minimal_elf_o(emtrace_content: bytes, sh_addralign: int) -> bytes:
             "<IIQQQQIIQQ", name, stype, flags, 0, off, size, 0, 0, align, 0
         )
 
-    shdrs = (
-        shdr(0, 0, 0, 0, 0, 0)
-        + shdr(name_emtrace, 1, 0x2, emtrace_off, len(emtrace_content), sh_addralign)
-        + shdr(name_shstrtab, 3, 0, shstrtab_off, len(shstrtab), 1)
-    )
+    shdrs = bytearray(shdr(0, 0, 0, 0, 0, 0))
+    for name_off, (_, content, align), off in zip(
+        name_offsets, sections, sec_offsets, strict=True
+    ):
+        shdrs.extend(shdr(name_off, 1, 0x2, off, len(content), align))
+    shdrs.extend(shdr(name_shstrtab, 3, 0, shstrtab_off, len(shstrtab), 1))
+    return ehdr + bytes(body) + bytes(shdrs)
 
-    assert shoff >= shstrtab_off + len(shstrtab)
-    return (
-        ehdr
-        + padded
-        + shstrtab
-        + b"\x00" * (shoff - shstrtab_off - len(shstrtab))
-        + shdrs
-    )
+
+def build_minimal_elf_o(emtrace_content: bytes, sh_addralign: int) -> bytes:
+    """Build a minimal 64-bit little-endian ET_REL ELF with one .emtrace section."""
+    return build_minimal_elf_o_sections([(".emtrace", emtrace_content, sh_addralign)])
 
 
 def ar_member(name: str, content: bytes) -> bytes:
@@ -607,3 +746,101 @@ def test_inspect_archive_unconstrained_member(
     ]
     assert len(lines) == 1
     assert " - " in lines[0]
+
+
+def test_inspect_binary_with_emtmeta_and_meta_only_object(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    mgic = build_mgic_record(
+        alignment_power=3,
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    trce = build_trce_record(fmt_string="hi")
+    emtrace_sec = mgic + b"\x00" * ((-len(mgic)) % 8) + trce
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+
+    both_obj = tmp_path / "both.o"
+    _ = both_obj.write_bytes(
+        build_minimal_elf_o_sections(
+            [(".emtrace", emtrace_sec, 8), (".emtmeta", phdr, 1)]
+        )
+    )
+    assert (
+        read_cmds.cmd_inspect(
+            type(
+                "Args",
+                (),
+                {
+                    "input": str(both_obj),
+                    "section_name": ".emtrace",
+                    "meta_section_name": ".emtmeta",
+                    "debug_script": False,
+                },
+            )()
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "flags 0x1 (packet header)" in out
+    assert "meta section:     .emtmeta" in out
+    assert "PHDR×1" in out
+    assert "packet header:" in out
+
+    # An object containing only .emtmeta (no .emtrace) also inspects cleanly.
+    meta_only_obj = tmp_path / "meta_only.o"
+    _ = meta_only_obj.write_bytes(build_minimal_elf_o_sections([(".emtmeta", phdr, 1)]))
+    report = inspect_path(meta_only_obj, ".emtrace")
+    assert report.ok
+    assert report.binary is not None
+    assert report.binary.summary is None
+    assert report.binary.meta_summary is not None
+    assert report.binary.meta_summary.record_counts == {"PHDR": 1}
+
+
+def test_inspect_archive_emtmeta_does_not_constrain_alignment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    mgic = build_mgic_record(
+        alignment_power=8,
+        ptr_encoding_id=PTR_ENCODING_MGIC_DELTA,
+        flags=MGIC_FLAG_PACKET_HEADER,
+        magic_version=(3, 0),
+    )
+    trce = build_trce_record(fmt_string="hi")
+    emtrace_sec = mgic + b"\x00" * ((-len(mgic)) % 256) + trce
+    phdr = build_phdr_record(fmt_string="[{0}] ", args=[leaf("uint32_t", 4)])
+
+    archive = tmp_path / "libmeta.a"
+    _ = archive.write_bytes(
+        build_archive(
+            [
+                (
+                    "with_meta.o",
+                    build_minimal_elf_o_sections(
+                        [(".emtrace", emtrace_sec, 256), (".emtmeta", phdr, 1)]
+                    ),
+                ),
+            ]
+        )
+    )
+    assert (
+        read_cmds.cmd_inspect(
+            type(
+                "Args",
+                (),
+                {
+                    "input": str(archive),
+                    "section_name": ".emtrace",
+                    "meta_section_name": ".emtmeta",
+                    "debug_script": False,
+                },
+            )()
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "highest possible alignment power: 8" in out
+    assert "metadata (.emtmeta): 1 member(s)" in out
+    assert "PHDR×1" in out
