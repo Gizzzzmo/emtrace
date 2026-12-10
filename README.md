@@ -118,11 +118,12 @@ auto main() -> int {
 ### Postprocessing Executables
 
 The `strip` and `nonload` commands can manipulate linked binaries (`strip` works
-on ELF, PE, and Mach-O; `nonload` is ELF-only):
+on ELF, PE, and Mach-O; `nonload` is ELF-only), operating on `.emtrace` and —
+when present — `.emtmeta`:
 
 ```bash
-emtrace strip a.out     # remove the .emtrace section completely
-emtrace nonload a.out   # mark it non-loadable, like an (INFO) linker script section
+emtrace strip a.out     # remove .emtrace (and .emtmeta, if present) completely
+emtrace nonload a.out   # mark them non-loadable, like (INFO) linker script sections
 ```
 
 Marking the `.emtrace` section of an ELF file nonload is mainly useful for

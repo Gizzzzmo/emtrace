@@ -4,11 +4,16 @@
 #include "test_bytes.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <emtrace/emtrace.hpp>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using cxxtest::Bytes;
@@ -184,4 +189,151 @@ CXX_TEST(magic_records_share_the_constant_that_identifies_them) {
         emt::make_magic_record(emt::MagicRecordConfig{.encoding = EMT_ENCODING_COBS});
 
     CXX_CHECK_EQ(Bytes(a.meta, a.meta + 32), Bytes(b.meta, b.meta + 32));
+    CXX_CHECK_EQ(a.framing[8], 3);
+    CXX_CHECK_EQ(a.meta[36], 0);
+}
+
+namespace {
+
+template <typename S>
+concept CanWrapInCobs = requires { typename emt::Cobs<S>; };
+
+struct FailingOutSink {
+    std::size_t limit = 0;
+    Bytes written;
+    int finishes = 0;
+};
+
+} // namespace
+
+template <>
+struct emt::Sink<FailingOutSink&> {
+    using Error = int;
+    static constexpr unsigned char encoding_id = EMT_ENCODING_NONE;
+    static constexpr emt_size_t ptr_width = EMT_DEFAULT_PTR_WIDTH;
+    static constexpr unsigned char alignment_power = EMT_DEFAULT_ALIGNMENT_POWER;
+    static constexpr unsigned char ptr_encoding_id = EMT_DEFAULT_PTR_ENCODING;
+
+    Sink(FailingOutSink& s, const void* /*record*/, emt_size_t /*total_size*/) : sink(s) {}
+
+    static auto begin() -> std::optional<Error> { return std::nullopt; }
+
+    template <typename SI>
+    static auto out_ptr(SI&& sink_impl, const void* record)
+        -> std::optional<typename std::remove_reference_t<SI>::Error> {
+        return internal::out_pointer<ptr_encoding_id>(
+            std::forward<SI>(sink_impl), record, &::g_emt_default_magic, ptr_width, alignment_power
+        );
+    }
+
+    auto out(const void* data, emt_size_t size) -> std::optional<Error> {
+        if (sink.written.size() + size > sink.limit) {
+            return 42;
+        }
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        sink.written.insert(sink.written.end(), bytes, bytes + size);
+        return std::nullopt;
+    }
+
+    auto finish() -> std::optional<Error> {
+        sink.finishes++;
+        return std::nullopt;
+    }
+
+private:
+    FailingOutSink& sink;
+};
+
+CXX_TEST(packet_header_magic_flags_and_cobs_ordering_constraints) {
+    auto seq_provider = []() -> std::uint32_t { return 0; };
+    using HdrStdout = decltype(emt::with_header<"[{}] ">(seq_provider));
+    using HdrCobs = decltype(emt::with_header<"[{}] ">(seq_provider, emt::Cobs<>{}));
+    using HdrChanged =
+        decltype(emt::with_header<"[{}] ">(seq_provider, emt::ChangePtr<2, 10, emt::Cobs<>>{}));
+
+    static_assert(emt::IsSink<HdrStdout&>);
+    static_assert(emt::IsSink<HdrCobs&>);
+    static_assert(emt::IsSink<HdrChanged&>);
+    static_assert(!CanWrapInCobs<HdrStdout>);
+
+    constexpr emt_magic_t plain_hdr = emt::make_magic_record<HdrStdout>();
+    static_assert(plain_hdr.framing[8] == 3);
+    static_assert(plain_hdr.meta[34] == EMT_ENCODING_NONE);
+    static_assert(plain_hdr.meta[36] == EMT_MAGIC_FLAG_PACKET_HEADER);
+
+    constexpr emt_magic_t cobs_hdr = emt::make_magic_record<HdrCobs>();
+    static_assert(cobs_hdr.meta[34] == EMT_ENCODING_COBS);
+    static_assert(cobs_hdr.meta[36] == EMT_MAGIC_FLAG_PACKET_HEADER);
+
+    constexpr emt_magic_t changed_hdr = emt::make_magic_record<HdrChanged>();
+    static_assert(changed_hdr.meta[32] == 2);
+    static_assert(changed_hdr.meta[33] == 10);
+    static_assert(changed_hdr.meta[34] == EMT_ENCODING_COBS);
+    static_assert(changed_hdr.meta[36] == EMT_MAGIC_FLAG_PACKET_HEADER);
+
+    constexpr auto phdr_record =
+        emt::Sink<HdrStdout&>::template make_header_record<"hdr_test.cpp">(123);
+    static_assert(phdr_record.frameing[0] == 'E');
+    static_assert(phdr_record.frameing[1] == 'M');
+    static_assert(phdr_record.frameing[2] == 'T');
+    static_assert(phdr_record.frameing[8] == EMT_PACKET_HEADER_VERSION_MAJOR);
+    static_assert(phdr_record.frameing[9] == EMT_PACKET_HEADER_VERSION_MINOR);
+    static_assert(phdr_record.frameing[10] == 'P');
+    static_assert(phdr_record.frameing[11] == 'H');
+    static_assert(phdr_record.frameing[12] == 'D');
+    static_assert(phdr_record.frameing[13] == 'R');
+    static_assert(phdr_record.layout[2] == 1); // 1 header arg
+    CXX_CHECK_EQ(std::string(phdr_record.format), "[{}] ");
+    CXX_CHECK_EQ(std::string(phdr_record.file), "hdr_test.cpp");
+}
+
+CXX_TEST(packet_header_emits_header_before_pointer_and_trace_args) {
+    Bytes buf;
+    std::uint32_t seq = 10;
+    auto sink = emt::with_header<"[{} {}] ">(
+        [&]() -> std::tuple<std::uint32_t, const char*> { return {seq++, "hi"}; }, buf
+    );
+
+    MTRACE("val={}", std::int32_t{-7}, emt::opt_sink(sink));
+
+    // Layout: [uint32_t 10] ["hi\0"] [delta ptr (varint)] [int32_t -7]
+    const Bytes expected_prefix = concat(bytes_of(std::uint32_t{10}), Bytes{'h', 'i', 0});
+    CXX_CHECK_EQ(
+        Bytes(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(expected_prefix.size())),
+        expected_prefix
+    );
+    const Bytes tail(buf.begin() + static_cast<std::ptrdiff_t>(expected_prefix.size()), buf.end());
+    CXX_CHECK_EQ(payload(tail), bytes_of(std::int32_t{-7}));
+    CXX_CHECK_EQ(seq, 11U);
+}
+
+CXX_TEST(packet_header_zero_args_and_cobs_wrapping) {
+    {
+        Bytes buf;
+        auto sink = emt::with_header<"[STATIC] ">(buf);
+        MTRACE("{}", std::int32_t{55}, emt::opt_sink(sink));
+        CXX_CHECK_EQ(payload(buf), bytes_of(std::int32_t{55}));
+    }
+    {
+        emt::Cobs<Bytes> cobs_sink{};
+        auto sink = emt::with_header<"[{}] ">(
+            [n = std::uint32_t{0}]() mutable -> std::uint32_t { return n++; }, cobs_sink
+        );
+        MTRACE("{}", std::int32_t{0}, emt::opt_sink(sink));
+        // Header (4 zero bytes) + pointer + int32 (4 zero bytes) must be COBS-encoded into a
+        // single frame ending with one zero terminator.
+        CXX_CHECK_EQ(std::count(cobs_sink.inner.begin(), cobs_sink.inner.end(), 0), 1);
+        CXX_CHECK_EQ(cobs_sink.inner.back(), 0);
+    }
+}
+
+CXX_TEST(packet_header_propagates_inner_sink_errors) {
+    FailingOutSink inner{
+        .limit = 2, .written = {}, .finishes = 0
+    }; // too small for a 4-byte uint32_t header
+    auto sink = emt::with_header<"[{}] ">([]() -> std::uint32_t { return 1; }, inner);
+    const std::optional<int> err = MTRACE("{}", std::int32_t{99}, emt::opt_sink(sink));
+    CXX_CHECK(err.has_value());
+    CXX_CHECK_EQ(err.value_or(-1), 42);
+    CXX_CHECK_EQ(inner.finishes, 0);
 }

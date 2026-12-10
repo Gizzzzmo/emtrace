@@ -69,11 +69,14 @@ extern "C" {
 #endif
 
 /// Version of the MGIC record type's layout.
-#define EMT_MAGIC_VERSION_MAJOR 2
+#define EMT_MAGIC_VERSION_MAJOR 3
 #define EMT_MAGIC_VERSION_MINOR 0
 /// Version of the TRCE record type's layout.
 #define EMT_TRACE_VERSION_MAJOR 3
 #define EMT_TRACE_VERSION_MINOR 0
+/// Version of the PHDR record type's layout.
+#define EMT_PACKET_HEADER_VERSION_MAJOR 1
+#define EMT_PACKET_HEADER_VERSION_MINOR 0
 
 /// Version of the format of the data output at runtime when emitting a trace
 #define EMT_RUNTIME_DATA_TRACE_VERSION_MAJOR 3
@@ -83,7 +86,7 @@ extern "C" {
 #define EMT_ENDIANNESS_PROBE ((emt_size_t) 0x0706050403020100)
 
 /// MGIC record: 'EMT' prefix (3) + metadata bytes (7) + 'MGIC' type (4).
-/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[36].
+/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[37].
 ///
 /// Byte layout of framing[14]:
 ///   [0..2]  = 'E', 'M', 'T'
@@ -98,19 +101,24 @@ extern "C" {
 ///   [9]     = EMT_MAGIC_VERSION_MINOR
 ///   [10..13] = 'M', 'G', 'I', 'C'
 ///
-/// Byte layout of meta[36]:
+/// Byte layout of meta[37]:
 ///   [0..31] = 32-byte magic constant
 ///   [32]    = sizeof(emt_ptr_t)
 ///   [33]    = EMT_ALIGNMENT_POWER
 ///   [34]    = stream encoding id
 ///   [35]    = pointer encoding id
+///   [36]    = flags bitmask (bit 0: packet header present)
 typedef struct {
     unsigned char framing[14];   ///< 'E','M','T' + 7 metadata bytes + 'M','G','I','C'
     emt_size_t record_size;      ///< total size of this record in bytes
     emt_size_t endianness_probe; ///< endianness probe value
-    unsigned char meta[36];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
-                                 ///<   encoding_id(1) + ptr_encoding_id(1)
+    unsigned char meta[37];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
+                                 ///<   encoding_id(1) + ptr_encoding_id(1) + flags(1)
 } emt_magic_t;
+
+/// In the MGIC record flags byte: every runtime event starts with packet header arguments
+/// described by the PHDR record in .emtmeta.
+#define EMT_MAGIC_FLAG_PACKET_HEADER ((unsigned char) (1U << 0))
 
 /// In the MGIC record: record pointers are absolute runtime addresses, shifted right.
 #define EMT_PTR_ENCODING_ABSOLUTE ((emt_size_t) 1)
@@ -240,6 +248,24 @@ extern const emt_magic_t g_emt_default_magic;
     defined(EMT_DEFAULT_SEC_ATTR)
 #define EMT_DEFAULT_ATTR EMT_DEFAULT_ALIGN_ATTRIBUTE EMT_DEFAULT_SEC_ATTR
 #endif
+
+#ifndef EMT_DEFAULT_META_SEC_ATTR
+
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__ELF__) && defined(__has_attribute)
+#if __has_attribute(retain)
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, retain, section(".emtmeta"))) const
+#else
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta"))) const
+#endif
+#else
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta"))) const
+#endif
+#elif defined(_MSC_VER)
+#define EMT_DEFAULT_META_SEC_ATTR __declspec(allocate(".emtmeta")) const
+#endif
+
+#endif // not EMT_DEFAULT_META_SEC_ATTR
 
 // from C23 and C++11 onwards we can use enum class with fixed underlying types instead of macros
 #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) ||                                  \

@@ -89,11 +89,14 @@ extern "C" {
 #endif
 
 /// Version of the MGIC record type's layout.
-#define EMT_MAGIC_VERSION_MAJOR 2
+#define EMT_MAGIC_VERSION_MAJOR 3
 #define EMT_MAGIC_VERSION_MINOR 0
 /// Version of the TRCE record type's layout.
 #define EMT_TRACE_VERSION_MAJOR 3
 #define EMT_TRACE_VERSION_MINOR 0
+/// Version of the PHDR record type's layout.
+#define EMT_PACKET_HEADER_VERSION_MAJOR 1
+#define EMT_PACKET_HEADER_VERSION_MINOR 0
 
 /// Version of the format of the data output at runtime when emitting a trace
 #define EMT_RUNTIME_DATA_TRACE_VERSION_MAJOR 3
@@ -103,7 +106,7 @@ extern "C" {
 #define EMT_ENDIANNESS_PROBE ((emt_size_t) 0x0706050403020100)
 
 /// MGIC record: 'EMT' prefix (3) + metadata bytes (7) + 'MGIC' type (4).
-/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[36].
+/// Followed by record_size (emt_size_t), endianness_probe (emt_size_t), meta[37].
 ///
 /// Byte layout of framing[14]:
 ///   [0..2]  = 'E', 'M', 'T'
@@ -118,19 +121,24 @@ extern "C" {
 ///   [9]     = EMT_MAGIC_VERSION_MINOR
 ///   [10..13] = 'M', 'G', 'I', 'C'
 ///
-/// Byte layout of meta[36]:
+/// Byte layout of meta[37]:
 ///   [0..31] = 32-byte magic constant
 ///   [32]    = sizeof(emt_ptr_t)
 ///   [33]    = EMT_ALIGNMENT_POWER
 ///   [34]    = stream encoding id
 ///   [35]    = pointer encoding id
+///   [36]    = flags bitmask (bit 0: packet header present)
 typedef struct {
     unsigned char framing[14];   ///< 'E','M','T' + 7 metadata bytes + 'M','G','I','C'
     emt_size_t record_size;      ///< total size of this record in bytes
     emt_size_t endianness_probe; ///< endianness probe value
-    unsigned char meta[36];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
-                                 ///<   encoding_id(1) + ptr_encoding_id(1)
+    unsigned char meta[37];      ///< magic(32) + sizeof_emt_ptr_t(1) + alignment_power(1) +
+                                 ///<   encoding_id(1) + ptr_encoding_id(1) + flags(1)
 } emt_magic_t;
+
+/// In the MGIC record flags byte: every runtime event starts with packet header arguments
+/// described by the PHDR record in .emtmeta.
+#define EMT_MAGIC_FLAG_PACKET_HEADER ((unsigned char) (1U << 0))
 
 /// In the MGIC record: record pointers are absolute runtime addresses, shifted right.
 #define EMT_PTR_ENCODING_ABSOLUTE ((emt_size_t) 1)
@@ -261,6 +269,24 @@ extern const emt_magic_t g_emt_default_magic;
 #define EMT_DEFAULT_ATTR EMT_DEFAULT_ALIGN_ATTRIBUTE EMT_DEFAULT_SEC_ATTR
 #endif
 
+#ifndef EMT_DEFAULT_META_SEC_ATTR
+
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__ELF__) && defined(__has_attribute)
+#if __has_attribute(retain)
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, retain, section(".emtmeta"))) const
+#else
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta"))) const
+#endif
+#else
+#define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta"))) const
+#endif
+#elif defined(_MSC_VER)
+#define EMT_DEFAULT_META_SEC_ATTR __declspec(allocate(".emtmeta")) const
+#endif
+
+#endif // not EMT_DEFAULT_META_SEC_ATTR
+
 // from C23 and C++11 onwards we can use enum class with fixed underlying types instead of macros
 #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) ||                                  \
     (defined(__cplusplus) && __cplusplus >= 201103L)
@@ -329,6 +355,7 @@ enum : emt_size_t {
 #include <string>
 #include <string_view>
 #include <syncstream>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -470,8 +497,8 @@ constexpr void for_vals(F&& f) {
 template <typename T>
 struct ForTsImpl {};
 
-template <typename... Args>
-struct ForTsImpl<Ts<Args...>> {
+template <template <typename...> typename C, typename... Args>
+struct ForTsImpl<C<Args...>> {
     template <typename F>
     static constexpr void fn(F&& f) {
         for_types<Args...>(std::forward<F>(f));
@@ -529,6 +556,20 @@ concept IsSink = requires(T t, Sink<T> sink_impl, const void* ptr, emt_size_t si
 };
 
 namespace internal {
+
+template <typename SinkImpl>
+constexpr auto sink_impl_has_packet_header() -> bool {
+    if constexpr (requires { std::integral_constant<bool, SinkImpl::has_packet_header>{}; }) {
+        return SinkImpl::has_packet_header;
+    } else {
+        return false;
+    }
+}
+
+template <typename S>
+constexpr auto sink_has_packet_header() -> bool {
+    return sink_impl_has_packet_header<Sink<S>>();
+}
 
 template <typename SI>
 auto out_pointer_absolute(
@@ -839,8 +880,10 @@ private:
 
 template <typename S = StdoutSink>
     requires(
-        (IsSink<S> && Sink<S>::encoding_id == EMT_ENCODING_NONE) ||
-        (IsSink<S&> && Sink<S&>::encoding_id == EMT_ENCODING_NONE)
+        (IsSink<S> && Sink<S>::encoding_id == EMT_ENCODING_NONE &&
+         !internal::sink_has_packet_header<S>()) ||
+        (IsSink<S&> && Sink<S&>::encoding_id == EMT_ENCODING_NONE &&
+         !internal::sink_has_packet_header<S&>())
     )
 struct Cobs {
     S inner;
@@ -849,7 +892,10 @@ struct Cobs {
 Cobs() -> Cobs<StdoutSink>;
 
 template <typename S>
-    requires(IsSink<S> && Sink<S>::encoding_id == EMT_ENCODING_NONE)
+    requires(
+        IsSink<S> && Sink<S>::encoding_id == EMT_ENCODING_NONE &&
+        !internal::sink_has_packet_header<S>()
+    )
 struct Sink<Cobs<S>> {
     using Error = Sink<S>::Error;
     static constexpr unsigned char encoding_id = EMT_ENCODING_COBS;
@@ -887,7 +933,10 @@ private:
 };
 
 template <typename S>
-    requires(IsSink<S&> && Sink<S&>::encoding_id == EMT_ENCODING_NONE)
+    requires(
+        IsSink<S&> && Sink<S&>::encoding_id == EMT_ENCODING_NONE &&
+        !internal::sink_has_packet_header<S&>()
+    )
 struct Sink<Cobs<S>&> {
     using Error = Sink<S&>::Error;
     static constexpr unsigned char encoding_id = EMT_ENCODING_COBS;
@@ -1772,17 +1821,25 @@ struct FormatInfo {
     char file[sizeof(file_)];
 };
 
-template <StringLiteral fmt, StringLiteral file_, typename... Args>
+template <
+    char T0,
+    char T1,
+    char T2,
+    char T3,
+    unsigned char MAJOR,
+    unsigned char MINOR,
+    StringLiteral fmt,
+    StringLiteral file_,
+    typename... Args>
     requires((IsOpt<Args> || Traceable<Args>) && ...)
-consteval auto make_format_info(emt_size_t formatter_id, emt_size_t source_line)
+consteval auto make_record_info(emt_size_t formatter_id, emt_size_t source_line)
     -> FormatInfo<fmt, file_, Args...> {
     using FmtInfo = FormatInfo<fmt, file_, Args...>;
 
     FmtInfo fmt_info{
         .frameing =
             {'E', 'M', 'T', 10, offsetof(FmtInfo, record_size), offsetof(FmtInfo, layout),
-             offsetof(FmtInfo, endianness_probe), sizeof(emt_size_t), EMT_TRACE_VERSION_MAJOR,
-             EMT_TRACE_VERSION_MINOR, 'T', 'R', 'C', 'E'},
+             offsetof(FmtInfo, endianness_probe), sizeof(emt_size_t), MAJOR, MINOR, T0, T1, T2, T3},
         .record_size = sizeof(FmtInfo),
         .endianness_probe = EMT_ENDIANNESS_PROBE,
         .layout = {0},
@@ -1825,7 +1882,26 @@ consteval auto make_format_info(emt_size_t formatter_id, emt_size_t source_line)
     }
 
     return fmt_info;
-};
+}
+
+template <StringLiteral fmt, StringLiteral file_, typename... Args>
+    requires((IsOpt<Args> || Traceable<Args>) && ...)
+consteval auto make_format_info(emt_size_t formatter_id, emt_size_t source_line)
+    -> FormatInfo<fmt, file_, Args...> {
+    return make_record_info<
+        'T', 'R', 'C', 'E', EMT_TRACE_VERSION_MAJOR, EMT_TRACE_VERSION_MINOR, fmt, file_, Args...>(
+        formatter_id, source_line
+    );
+}
+
+template <StringLiteral fmt, StringLiteral file_, typename... Args>
+    requires((IsOpt<Args> || Traceable<Args>) && ...)
+consteval auto make_packet_header_info_impl(emt_size_t formatter_id, emt_size_t source_line)
+    -> FormatInfo<fmt, file_, Args...> {
+    return make_record_info<
+        'P', 'H', 'D', 'R', EMT_PACKET_HEADER_VERSION_MAJOR, EMT_PACKET_HEADER_VERSION_MINOR, fmt,
+        file_, Args...>(formatter_id, source_line);
+}
 
 template <StringLiteral fmt>
 class PyFormatValidator {
@@ -2115,6 +2191,299 @@ static_assert(IsSink<std::vector<unsigned char>&>);
 static_assert(IsSink<ChangePtr<1, 1, std::vector<unsigned char>>&>);
 static_assert(IsSink<Cobs<std::vector<unsigned char>>&>);
 
+static constexpr emt_size_t auto_fmt = static_cast<emt_size_t>(-1);
+
+namespace internal {
+
+struct NoHeaderArgs {
+    constexpr auto operator()() const noexcept -> void {}
+};
+
+template <typename T>
+struct IsStdTupleImpl {
+    static constexpr bool value = false;
+};
+
+template <typename... Ts>
+struct IsStdTupleImpl<std::tuple<Ts...>> {
+    static constexpr bool value = true;
+};
+
+template <typename T>
+concept IsStdTuple = IsStdTupleImpl<T>::value;
+
+template <typename R>
+struct HeaderArgsTupleImpl {
+    using Type = std::tuple<std::remove_cvref_t<R>>;
+};
+
+template <>
+struct HeaderArgsTupleImpl<void> {
+    using Type = std::tuple<>;
+};
+
+template <typename... Ts>
+struct HeaderArgsTupleImpl<std::tuple<Ts...>> {
+    using Type = std::tuple<std::remove_cvref_t<Ts>...>;
+};
+
+template <typename R>
+using HeaderArgsTuple = HeaderArgsTupleImpl<std::remove_cvref_t<R>>::Type;
+
+template <typename Tuple>
+struct HeaderArgsTraceableImpl {
+    static constexpr bool value = false;
+};
+
+template <typename... Ts>
+struct HeaderArgsTraceableImpl<std::tuple<Ts...>> {
+    static constexpr bool value = (Traceable<Ts> && ...);
+};
+
+template <typename Tuple>
+concept HeaderArgsTraceable = HeaderArgsTraceableImpl<Tuple>::value;
+
+template <emt_size_t formatter, typename Tuple>
+constexpr auto resolve_header_formatter() -> emt_size_t {
+    if constexpr (formatter == auto_fmt) {
+        return std::tuple_size_v<Tuple> == 0 ? EMT_NO_FORMAT : EMT_PY_FORMAT;
+    } else {
+        return formatter;
+    }
+}
+
+template <StringLiteral fmt, typename Tuple>
+struct HeaderFormatCheck;
+
+template <StringLiteral fmt, typename... Ts>
+struct HeaderFormatCheck<fmt, std::tuple<Ts...>> {
+    static constexpr auto ok(emt_size_t formatter_id) -> bool {
+        return format_string_ok<fmt, Ts...>(formatter_id);
+    }
+};
+
+template <StringLiteral fmt, typename Tuple>
+constexpr auto header_format_ok(emt_size_t formatter_id) -> bool {
+    return HeaderFormatCheck<fmt, Tuple>::ok(formatter_id);
+}
+
+template <StringLiteral fmt, StringLiteral file_, typename Tuple>
+struct HeaderRecordMakerImpl;
+
+template <StringLiteral fmt, StringLiteral file_, typename... Ts>
+struct HeaderRecordMakerImpl<fmt, file_, std::tuple<Ts...>> {
+    static consteval auto make(emt_size_t formatter_id, emt_size_t source_line) -> auto {
+        return make_packet_header_info_impl<fmt, file_, Ts...>(formatter_id, source_line);
+    }
+};
+
+template <StringLiteral fmt, StringLiteral file, typename Tuple>
+consteval auto make_packet_header_info(emt_size_t formatter_id, emt_size_t source_line) -> auto {
+    return HeaderRecordMakerImpl<fmt, file, Tuple>::make(formatter_id, source_line);
+}
+
+template <typename Tuple>
+constexpr auto header_min_size() -> emt_size_t {
+    emt_size_t size = 0;
+    for_ts<Tuple>([&]<typename T>() -> void { size += fixed_stream_size<T>().value_or(0); });
+
+    return size;
+}
+
+template <typename InnerSink>
+struct PacketHeaderDimensions {};
+
+template <typename InnerSink>
+    requires requires {
+        std::integral_constant<unsigned char, InnerSink::encoding_id>{};
+        std::integral_constant<emt_size_t, InnerSink::ptr_width>{};
+        std::integral_constant<unsigned char, InnerSink::alignment_power>{};
+    }
+struct PacketHeaderDimensions<InnerSink> {
+    static constexpr unsigned char encoding_id = InnerSink::encoding_id;
+    static constexpr emt_size_t ptr_width = InnerSink::ptr_width;
+    static constexpr unsigned char alignment_power = InnerSink::alignment_power;
+};
+
+template <typename Provider, typename InnerSink>
+auto emit_header_from_provider(Provider& provider, InnerSink& inner)
+    -> std::optional<typename InnerSink::Error> {
+    using RawResult = std::invoke_result_t<Provider&>;
+    if constexpr (std::same_as<RawResult, void>) {
+        provider();
+        return std::nullopt;
+    } else if constexpr (IsStdTuple<std::remove_cvref_t<RawResult>>) {
+        auto values = provider();
+        return std::apply(
+            [&](const auto&... elems) -> std::optional<typename InnerSink::Error> {
+                return emit_fields(inner, elems...);
+            },
+            values
+        );
+    } else {
+        auto value = provider();
+        return emit_value<std::remove_cvref_t<RawResult>>(inner, value);
+    }
+}
+
+} // namespace internal
+
+/// A sink wrapper that prepends a runtime packet header to every trace event.
+///
+/// `provider` is invoked once per event inside `begin()` (after the inner sink has started its
+/// frame / acquired any lock) and must return `void`, a single `Traceable` value, or a
+/// `std::tuple` of `Traceable` values. Those values are emitted into `inner` before the record
+/// pointer and trace arguments.
+///
+/// When used with `MTRACE_MAGIC(...)`, the matching `PHDR` record is automatically placed in
+/// `.emtmeta` and the `MGIC` record's packet-header flag is set.
+template <StringLiteral fmt, emt_size_t formatter, typename F, typename S = StdoutSink>
+    requires(
+        (IsSink<S> || IsSink<S&>) && !internal::sink_has_packet_header<S>() &&
+        !internal::sink_has_packet_header<S&>() && std::invocable<F&> &&
+        internal::HeaderArgsTraceable<internal::HeaderArgsTuple<std::invoke_result_t<F&>>>
+    )
+struct PacketHeader {
+    using ArgsTuple = internal::HeaderArgsTuple<std::invoke_result_t<F&>>;
+    static constexpr emt_size_t formatter_id =
+        internal::resolve_header_formatter<formatter, ArgsTuple>();
+    static_assert(
+        internal::header_format_ok<fmt, ArgsTuple>(formatter_id),
+        "packet header format string does not match the provider's return type(s)"
+    );
+
+    F provider;
+    S inner;
+};
+
+template <StringLiteral fmt, emt_size_t formatter, typename F, typename S>
+    requires(IsSink<S&>)
+struct Sink<PacketHeader<fmt, formatter, F, S>&> : internal::PacketHeaderDimensions<Sink<S&>> {
+    using HeaderType = PacketHeader<fmt, formatter, F, S>;
+    using ArgsTuple = HeaderType::ArgsTuple;
+    using Error = Sink<S&>::Error;
+    static constexpr unsigned char ptr_encoding_id = Sink<S&>::ptr_encoding_id;
+    static constexpr bool has_packet_header = true;
+    static constexpr emt_size_t header_min_size = internal::header_min_size<ArgsTuple>();
+
+    template <StringLiteral file_>
+    [[nodiscard]] static consteval auto make_header_record(emt_size_t source_line) -> auto {
+        return internal::make_packet_header_info<fmt, file_, ArgsTuple>(
+            HeaderType::formatter_id, source_line
+        );
+    }
+
+    Sink(HeaderType& sink, const void* record, emt_size_t total_size)
+        : provider(sink.provider), inner{sink.inner, record, total_size + header_min_size} {}
+
+    [[nodiscard]] auto begin() -> std::optional<Error> {
+        if (auto err = inner.begin()) {
+            return err;
+        }
+        return internal::emit_header_from_provider(provider, inner);
+    }
+
+    template <typename SI>
+    [[nodiscard]] static auto out_ptr(SI&& sink_impl, const void* record)
+        -> std::optional<typename std::remove_reference_t<SI>::Error> {
+        return Sink<S&>::out_ptr(std::forward<SI>(sink_impl), record);
+    }
+
+    [[nodiscard]] auto out(const void* data, emt_size_t size) -> std::optional<Error> {
+        return inner.out(data, size);
+    }
+
+    [[nodiscard]] auto finish() && -> std::optional<Error> { return std::move(inner).finish(); }
+
+private:
+    F& provider;
+    Sink<S&> inner;
+};
+
+template <StringLiteral fmt, emt_size_t formatter, typename F, typename S>
+    requires(IsSink<S>)
+struct Sink<PacketHeader<fmt, formatter, F, S>> : internal::PacketHeaderDimensions<Sink<S>> {
+    using HeaderType = PacketHeader<fmt, formatter, F, S>;
+    using ArgsTuple = HeaderType::ArgsTuple;
+    using Error = Sink<S>::Error;
+    static constexpr unsigned char ptr_encoding_id = Sink<S>::ptr_encoding_id;
+    static constexpr bool has_packet_header = true;
+    static constexpr emt_size_t header_min_size = internal::header_min_size<ArgsTuple>();
+
+    template <StringLiteral file_>
+    [[nodiscard]] static consteval auto make_header_record(emt_size_t source_line) -> auto {
+        return internal::make_packet_header_info<fmt, file_, ArgsTuple>(
+            HeaderType::formatter_id, source_line
+        );
+    }
+
+    Sink(HeaderType&& sink, const void* record, emt_size_t total_size)
+        : provider(std::move(sink.provider)),
+          inner{std::forward<S>(sink.inner), record, total_size + header_min_size} {}
+
+    [[nodiscard]] auto begin() -> std::optional<Error> {
+        if (auto err = inner.begin()) {
+            return err;
+        }
+        return internal::emit_header_from_provider(provider, inner);
+    }
+
+    template <typename SI>
+    [[nodiscard]] static auto out_ptr(SI&& sink_impl, const void* record)
+        -> std::optional<typename std::remove_reference_t<SI>::Error> {
+        return Sink<S>::out_ptr(std::forward<SI>(sink_impl), record);
+    }
+
+    [[nodiscard]] auto out(const void* data, emt_size_t size) -> std::optional<Error> {
+        return inner.out(data, size);
+    }
+
+    [[nodiscard]] auto finish() && -> std::optional<Error> { return std::move(inner).finish(); }
+
+private:
+    F provider;
+    Sink<S> inner;
+};
+
+/// Create a static (zero-argument) packet header sink wrapping `StdoutSink`.
+template <StringLiteral fmt, emt_size_t formatter = auto_fmt>
+[[nodiscard]] constexpr auto with_header() -> PacketHeader<fmt, formatter, internal::NoHeaderArgs> {
+    return {{}, {}};
+}
+
+/// Create a static (zero-argument) packet header sink wrapping `sink`.
+template <StringLiteral fmt, emt_size_t formatter = auto_fmt, typename S>
+    requires(!std::invocable<S&> && (IsSink<S> || IsSink<S&>) )
+[[nodiscard]] constexpr auto with_header(S&& sink) -> PacketHeader<
+    fmt,
+    formatter,
+    internal::NoHeaderArgs,
+    std::conditional_t<std::is_lvalue_reference_v<S>, S, std::remove_cvref_t<S>>> {
+    return {{}, std::forward<S>(sink)};
+}
+
+/// Create a packet header sink wrapping `StdoutSink` whose arguments come from `provider()`.
+template <StringLiteral fmt, emt_size_t formatter = auto_fmt, typename F>
+    requires(std::invocable<F&>)
+[[nodiscard]] constexpr auto with_header(F&& provider)
+    -> PacketHeader<fmt, formatter, std::remove_cvref_t<F>> {
+    return {std::forward<F>(provider), {}};
+}
+
+/// Create a packet header sink wrapping `sink` whose arguments come from `provider()`.
+template <StringLiteral fmt, emt_size_t formatter = auto_fmt, typename F, typename S>
+    requires(std::invocable<F&> && (IsSink<S> || IsSink<S&>) )
+[[nodiscard]] constexpr auto with_header(F&& provider, S&& sink) -> PacketHeader<
+    fmt,
+    formatter,
+    std::remove_cvref_t<F>,
+    std::conditional_t<std::is_lvalue_reference_v<S>, S, std::remove_cvref_t<S>>> {
+    return {std::forward<F>(provider), std::forward<S>(sink)};
+}
+
+static_assert(IsSink<PacketHeader<"[{}] ", auto_fmt, int (*)(), std::vector<unsigned char>>&>);
+static_assert(IsSink<PacketHeader<"[static] ", auto_fmt, internal::NoHeaderArgs, Cobs<>>&>);
+
 static constexpr internal::OptThrow<true> opt_throw = internal::OptThrow{};
 static constexpr internal::OptThrow<false> opt_no_throw = internal::OptThrow<false>{};
 
@@ -2155,7 +2524,7 @@ struct GlobalSink {};
 template <typename S, S (*get_sink)(void)>
     requires(get_sink != nullptr && IsSink<S>)
 struct GlobalSink<S, get_sink> {
-    using SinkImpl = Sink<S&>;
+    using SinkImpl = Sink<S>;
 
     // Mirrors the value specialization's sink storage; holds the factory here.
     constinit static S (*inner_sink)();
@@ -2164,7 +2533,7 @@ struct GlobalSink<S, get_sink> {
         SinkImpl& sink_impl = *new (sink_impl_slot.data()) SinkImpl{get_sink(), record, total_size};
 
         auto error = sink_impl.begin();
-        if constexpr (!std::same_as<SinkError<S&>, Infallible>) {
+        if constexpr (!std::same_as<typename SinkImpl::Error, Infallible>) {
             if (error.has_value()) {
                 sink_impl.~SinkImpl();
                 std::abort();
@@ -2177,7 +2546,7 @@ struct GlobalSink<S, get_sink> {
         SinkImpl& sink_impl = *reinterpret_cast<SinkImpl*>(sink_impl_slot.data());
 
         auto error = SinkImpl::out_ptr(sink_impl, record);
-        if constexpr (!std::same_as<SinkError<S&>, Infallible>) {
+        if constexpr (!std::same_as<typename SinkImpl::Error, Infallible>) {
             if (error.has_value()) {
                 sink_impl.~SinkImpl();
                 std::abort();
@@ -2189,7 +2558,7 @@ struct GlobalSink<S, get_sink> {
         SinkImpl& sink_impl = *reinterpret_cast<SinkImpl*>(sink_impl_slot.data());
 
         auto error = sink_impl.out(data, size);
-        if constexpr (!std::same_as<SinkError<S&>, Infallible>) {
+        if constexpr (!std::same_as<typename SinkImpl::Error, Infallible>) {
             if (error.has_value()) {
                 sink_impl.~SinkImpl();
                 std::abort();
@@ -2202,7 +2571,7 @@ struct GlobalSink<S, get_sink> {
 
         auto error = std::move(sink_impl).finish();
         sink_impl.~SinkImpl(); // NOLINT(bugprone-use-after-move)
-        if constexpr (!std::same_as<SinkError<S&>, Infallible>) {
+        if constexpr (!std::same_as<typename SinkImpl::Error, Infallible>) {
             if (error.has_value()) {
                 std::abort();
             }
@@ -2279,6 +2648,7 @@ struct MagicRecordConfig {
     unsigned char ptr_width = static_cast<unsigned char>(Sink<StdoutSink&>::ptr_width);
     unsigned char alignment_power = Sink<StdoutSink&>::alignment_power;
     unsigned char ptr_encoding = EMT_DEFAULT_PTR_ENCODING;
+    unsigned char flags = 0;
 };
 
 template <typename S = StdoutSink>
@@ -2375,9 +2745,34 @@ constexpr auto make_magic_config() -> MagicConfig<> { return {}; }
     record.meta[33] = config.alignment_power;
     record.meta[34] = config.encoding;
     record.meta[35] = config.ptr_encoding;
+    record.meta[36] = config.flags;
 
     return record;
 }
+
+namespace internal {
+
+template <typename SinkImpl>
+    requires requires {
+        std::integral_constant<emt_size_t, SinkImpl::ptr_width>{};
+        std::integral_constant<unsigned char, SinkImpl::alignment_power>{};
+        std::integral_constant<unsigned char, SinkImpl::encoding_id>{};
+        std::integral_constant<unsigned char, SinkImpl::ptr_encoding_id>{};
+    }
+[[nodiscard]] consteval auto make_magic_record_from_impl() noexcept -> emt_magic_t {
+    return make_magic_record(
+        MagicRecordConfig{
+            .encoding = SinkImpl::encoding_id,
+            .ptr_width = SinkImpl::ptr_width,
+            .alignment_power = SinkImpl::alignment_power,
+            .ptr_encoding = SinkImpl::ptr_encoding_id,
+            .flags = sink_impl_has_packet_header<SinkImpl>() ? EMT_MAGIC_FLAG_PACKET_HEADER
+                                                             : static_cast<unsigned char>(0),
+        }
+    );
+}
+
+} // namespace internal
 
 template <typename S>
     requires(IsSink<S&>) && requires {
@@ -2387,21 +2782,16 @@ template <typename S>
         std::integral_constant<unsigned char, Sink<S&>::ptr_encoding_id>{};
     }
 [[nodiscard]] consteval auto make_magic_record() noexcept -> emt_magic_t {
-    return make_magic_record(
-        MagicRecordConfig{
-            .encoding = Sink<S&>::encoding_id,
-            .ptr_width = Sink<S&>::ptr_width,
-            .alignment_power = Sink<S&>::alignment_power,
-            .ptr_encoding = Sink<S&>::ptr_encoding_id,
-        }
-    );
+    return internal::make_magic_record_from_impl<Sink<S&>>();
 }
 
 static_assert(make_magic_record().record_size == sizeof(emt_magic_t));
+static_assert(make_magic_record().framing[8] == EMT_MAGIC_VERSION_MAJOR);
 static_assert(make_magic_record().meta[32] == EMT_DEFAULT_PTR_WIDTH);
 static_assert(make_magic_record().meta[33] == EMT_DEFAULT_ALIGNMENT_POWER);
 static_assert(make_magic_record().meta[34] == EMT_ENCODING_NONE);
 static_assert(make_magic_record().meta[35] == EMT_DEFAULT_PTR_ENCODING);
+static_assert(make_magic_record().meta[36] == 0);
 
 #if defined(_WIN32) && !defined(EMT_NO_LIBC)
 /// Switches stdout to binary mode so that the CRT does not translate `\n` into
@@ -2436,7 +2826,7 @@ inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
 #define MTRACELN(...) EMT_CPP_TRACELN(EMT_DEFAULT_SEC_ATTR, __VA_ARGS__)
 #endif
 
-#define EMT_CPP_GLOBAL_SINK(...)                                                                                           \
+#define EMT_CPP_GLOBAL_SINK_META(meta_attrs, ...)                                                                          \
     namespace emt::impl {                                                                                                  \
     constexpr auto cfg = ::emt::make_magic_config(__VA_ARGS__);                                                            \
     using CfgType = decltype(cfg);                                                                                         \
@@ -2457,6 +2847,13 @@ inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
         EMT_THREAD_LOCAL ::emt::impl::GlobalSinkType::sink_impl_slot{};                                                    \
                                                                                                                            \
     auto emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) -> void {                             \
+        []<typename Impl>() -> void {                                                                                      \
+            if constexpr (::emt::internal::sink_impl_has_packet_header<Impl>()) {                                          \
+                meta_attrs static constexpr auto phdr_info =                                                               \
+                    Impl::template make_header_record<__FILE__>(__LINE__);                                                 \
+                (void) &phdr_info;                                                                                         \
+            }                                                                                                              \
+        }.template operator()<::emt::impl::SinkImplType>();                                                                \
         ::emt::impl::GlobalSinkType::begin(info, total_size, extra_arg);                                                   \
     }                                                                                                                      \
                                                                                                                            \
@@ -2474,11 +2871,16 @@ inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
         ::emt::impl::GlobalSinkType::finish(info, total_size, extra_arg);                                                  \
     }
 
+#define EMT_CPP_GLOBAL_SINK(...) EMT_CPP_GLOBAL_SINK_META(EMT_DEFAULT_META_SEC_ATTR, __VA_ARGS__)
+
 // NOLINTBEGIN(clang-diagnostic-missing-designated-field-initializers)
-#define EMT_CPP_MAGIC(attrs, ...)                                                                  \
-    EMT_CPP_GLOBAL_SINK(__VA_ARGS__)                                                               \
+#define EMT_CPP_MAGIC_META(attrs, meta_attrs, ...)                                                 \
+    EMT_CPP_GLOBAL_SINK_META(meta_attrs, __VA_ARGS__)                                              \
     alignas(1 << ::emt::impl::SinkImplType::alignment_power)                                       \
-        attrs emt_magic_t g_emt_default_magic = ::emt::make_magic_record<::emt::impl::SinkType>()
+        attrs emt_magic_t g_emt_default_magic =                                                    \
+            ::emt::internal::make_magic_record_from_impl<::emt::impl::SinkImplType>()
+
+#define EMT_CPP_MAGIC(attrs, ...) EMT_CPP_MAGIC_META(attrs, EMT_DEFAULT_META_SEC_ATTR, __VA_ARGS__)
 // NOLINTEND(clang-diagnostic-missing-designated-field-initializers)
 
 #define MTRACE_MAGIC(...) EMT_CPP_MAGIC(EMT_DEFAULT_SEC_ATTR, __VA_ARGS__)

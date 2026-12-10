@@ -96,6 +96,7 @@ if(EMTRACE_ENABLE_TESTS)
         test_edge_cases
         test_large_numbers
         test_arr
+        test_packet_header
         test_too_many_records
     )
     foreach(testname ${eetests})
@@ -126,6 +127,7 @@ if(EMTRACE_ENABLE_TESTS)
             test_f32
             test_alignment
             test_structs
+            test_packet_header
         )
         # 128 bit integers are a compiler extension
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

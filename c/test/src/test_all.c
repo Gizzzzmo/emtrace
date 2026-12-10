@@ -82,6 +82,18 @@ int main(void) {
     total_result.passed += result.passed;
     total_result.failed += result.failed;
 
+    const char* test_names_packet_header[] = {
+        "test_magic_v3_flags",
+        "test_packet_header_wire_order_and_values",
+        "test_packet_header_zero_args",
+        "test_packet_header_macro_collision_resistance",
+    };
+    tests = emt_get_packet_header_tests(&count);
+    result = run_tests(&ctx, tests, count, test_names_packet_header);
+    total_result.total += result.total;
+    total_result.passed += result.passed;
+    total_result.failed += result.failed;
+
     printf("\n========================================\n");
     printf("Test Results: %zu/%zu passed", total_result.passed, total_result.total);
     if (total_result.failed > 0) {

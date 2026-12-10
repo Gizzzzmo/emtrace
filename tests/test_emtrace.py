@@ -46,6 +46,8 @@ C_TEST_EXECUTABLES = [
     "examples/test_alignment_cobs_cpp",
     "examples/test_structs_cpp",
     "examples/test_structs_cobs_cpp",
+    "examples/test_packet_header_cpp",
+    "examples/test_packet_header_cobs_cpp",
     "examples/test_custom_sink_cpp",
     "examples/test_global_sink_cpp",
     "examples/test_global_sink_factory_cpp",
@@ -65,6 +67,8 @@ C_TEST_EXECUTABLES = [
     "examples/test_large_numbers_cobs",
     "examples/test_arr",
     "examples/test_arr_cobs",
+    "examples/test_packet_header",
+    "examples/test_packet_header_cobs",
     "examples/interop_c_host",
 ]
 
@@ -862,3 +866,155 @@ def test_custom_section_cpp(build_dir: str):
         assert proc.returncode == 0, f"example failed: {proc.stderr.decode()}"
 
         _check_custom_section(example_binary, raw_path, tmpdir)
+
+
+@pytest.mark.parametrize(
+    ("exe_rel", "tag"),
+    [
+        ("examples/test_packet_header", "c"),
+        ("examples/test_packet_header_cobs", "c"),
+        ("examples/test_packet_header_cpp", "cpp"),
+        ("examples/test_packet_header_cobs_cpp", "cpp"),
+    ],
+)
+def test_packet_header_modes_inspect_and_edit_on_real_binary(exe_rel: str, tag: str):
+    """End-to-end verification of packet headers on compiled C and C++ binaries.
+
+    Checks `--packet-header always` / `never`, `--with-src-loc` ordering
+    (source location before header), `emtrace inspect` showing `.emtmeta` +
+    `PHDR`, and `nonload`/`strip` acting on `.emtmeta` alongside `.emtrace`.
+    """
+    executable = Path(__file__).parent / EDIT_BUILD_DIR / exe_rel
+    if os.name == "nt":
+        executable = executable.with_suffix(".exe")
+    if not executable.exists():
+        pytest.skip(f"Executable {executable} not found. Make sure it is built.")
+
+    _, env = _parser_env()
+
+    always = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "emtrace",
+            "run",
+            str(executable),
+            "--packet-header",
+            "always",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+        env=env,
+    )
+    assert always.stdout.decode() == (
+        f"[001 {tag}] literal {{not a placeholder}}\n"
+        f"[002 {tag}] indexed: second=20, first=10\n"
+        f"[003 {tag}] c-style: 99 ok\n"
+        f"[004 {tag}] part1 [005 {tag}] part2 [006 {tag}] part3\n"
+        f"[007 {tag}] line1\n"
+        f"line2\n"
+    )
+
+    never = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "emtrace",
+            "run",
+            str(executable),
+            "--packet-header",
+            "never",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+        env=env,
+    )
+    assert never.stdout.decode() == (
+        "literal {not a placeholder}\n"
+        "indexed: second=20, first=10\n"
+        "c-style: 99 ok\n"
+        "part1 part2 part3\n"
+        "line1\n"
+        "line2\n"
+    )
+
+    src_loc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "emtrace",
+            "run",
+            str(executable),
+            "--with-src-loc",
+            "relative",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+        env=env,
+    )
+    first_line = src_loc.stdout.decode().splitlines()[0]
+    assert f": [001 {tag}] literal {{not a placeholder}}" in first_line
+
+    inspect = subprocess.run(
+        [sys.executable, "-m", "emtrace", "inspect", str(executable)],
+        capture_output=True,
+        check=True,
+        timeout=10,
+        env=env,
+    )
+    inspect_out = inspect.stdout.decode()
+    assert "meta section:     .emtmeta" in inspect_out
+    assert "PHDR×1" in inspect_out
+    assert "flags 0x1 (packet header)" in inspect_out
+
+    import lief
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        nonloaded = os.path.join(tmpdir, "nonloaded")
+        _ = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "emtrace",
+                "nonload",
+                str(executable),
+                "--output",
+                nonloaded,
+            ],
+            capture_output=True,
+            check=True,
+            timeout=10,
+            env=env,
+        )
+        parsed_nl = lief.ELF.parse(nonloaded)
+        assert parsed_nl is not None
+        for sec_name in (".emtrace", ".emtmeta"):
+            sec = parsed_nl.get_section(sec_name)
+            assert sec is not None
+            assert not sec.has(lief.ELF.Section.FLAGS.ALLOC)
+            assert int(sec.virtual_address) == 0
+
+        stripped = os.path.join(tmpdir, "stripped")
+        _ = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "emtrace",
+                "strip",
+                str(executable),
+                "--output",
+                stripped,
+            ],
+            capture_output=True,
+            check=True,
+            timeout=10,
+            env=env,
+        )
+        parsed_st = lief.ELF.parse(stripped)
+        assert parsed_st is not None
+        assert parsed_st.get_section(".emtrace") is None
+        assert parsed_st.get_section(".emtmeta") is None
+        assert b"PHDR" not in Path(stripped).read_bytes()
