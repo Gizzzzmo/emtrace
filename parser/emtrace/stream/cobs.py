@@ -1,4 +1,67 @@
+from __future__ import annotations
+
 from collections.abc import Callable
+
+#: Error message returned by :func:`cobs_decode` when all COBS blocks are
+#: complete, but the stream ended before the trailing ``0x00`` delimiter.
+MISSING_TERMINATOR_ERROR = "missing terminating zero byte"
+
+
+def cobs_decode(
+    raw: bytes | bytearray | memoryview, *, terminated: bool = True
+) -> tuple[bytes, str | None]:
+    """Decode a raw COBS frame body (without the trailing ``0x00`` delimiter).
+
+    Returns ``(decoded_bytes, error)``. On error, ``decoded_bytes`` contains
+    all payload bytes decoded before the error was detected.
+
+    When *terminated* is ``True``, *raw* ended at a ``0x00`` delimiter, so a
+    block extending past the end of *raw* is reported as ``"zero in block"``.
+    When *terminated* is ``False``, *raw* ended at EOF without a delimiter: a
+    block extending past *raw* is reported as ``"frame incomplete"``, whereas a
+    body whose blocks all completed cleanly is returned together with
+    :data:`MISSING_TERMINATOR_ERROR`.
+    """
+    length = len(raw)
+    if length == 0:
+        if terminated:
+            return b"", "zero byte at start of frame"
+        return b"", "frame incomplete"
+
+    data = bytes(raw) if isinstance(raw, memoryview) else raw
+    out = bytearray()
+    pos = 0
+    while pos < length:
+        prefix = data[pos]
+        if prefix == 0:
+            return bytes(out), "zero in block"
+        pos += 1
+
+        block_size = 254 if prefix == 0xFF else prefix - 1
+        end = pos + block_size
+        if end > length:
+            chunk = data[pos:]
+            zero_idx = chunk.find(0)
+            if zero_idx >= 0:
+                out.extend(chunk[:zero_idx])
+                return bytes(out), "zero in block"
+            out.extend(chunk)
+            return bytes(out), "zero in block" if terminated else "frame incomplete"
+
+        chunk = data[pos:end]
+        zero_idx = chunk.find(0)
+        if zero_idx >= 0:
+            out.extend(chunk[:zero_idx])
+            return bytes(out), "zero in block"
+
+        out.extend(chunk)
+        pos = end
+        if pos < length and prefix != 0xFF:
+            out.append(0)
+
+    if not terminated:
+        return bytes(out), MISSING_TERMINATOR_ERROR
+    return bytes(out), None
 
 
 def cobs_get_frame(
@@ -17,55 +80,37 @@ def cobs_get_frame(
     a pair of null-bytes (which would otherwise mean starting and immediately ending a frame)
     is interpreted as an escaped null-byte in the passthrough stream.
     """
-
-    buffer = bytearray()
     data = istream(1)
+    passed_through = bytearray()
 
-    passed_through: bytes = b""
     if passthrough:
         while len(data) != 0:
             if data[0] == 0:
                 data = istream(1)
                 if len(data) == 0:
-                    return None, passed_through, None
-                # two successive null-bytes in input are interpreted as an escaped null-byte
-                # in the passthrough stream
+                    return None, bytes(passed_through), None
+                # Two successive null-bytes in input are interpreted as an
+                # escaped null-byte in the passthrough stream.
                 if data[0] != 0:
                     break
-            passed_through += data
+            passed_through.extend(data)
             data = istream(1)
 
     if len(data) == 0:
-        return None, passed_through, None
+        return None, bytes(passed_through), None
     if data[0] == 0:
-        return bytes(buffer), passed_through, "zero byte at start of frame"
+        return b"", bytes(passed_through), "zero byte at start of frame"
 
-    zero_in_block_error: str | None = None
+    raw = bytearray(data)
+    terminated = False
     while True:
-        block_prefix = data[0]
+        chunk = istream(1)
+        if len(chunk) == 0:
+            break
+        if chunk[0] == 0:
+            terminated = True
+            break
+        raw.append(chunk[0])
 
-        block_size = 254 if block_prefix == 0xFF else block_prefix - 1
-
-        data = istream(block_size)
-        if 0 in data:
-            zero_in_block_error = "zero in block"
-        buffer.extend(data)
-
-        if len(data) < block_size:
-            if len(buffer) == 0:
-                return (
-                    b"",
-                    passed_through,
-                    zero_in_block_error or "frame incomplete",
-                )
-            return bytes(buffer), passed_through, zero_in_block_error
-        assert len(data) == block_size
-
-        data = istream(1)
-        if len(data) == 0 or data[0] == 0:
-            return bytes(buffer), passed_through, zero_in_block_error
-
-        if block_prefix != 0xFF:
-            buffer.append(0)
-
-        block_prefix = -1
+    decoded, err = cobs_decode(raw, terminated=terminated)
+    return decoded, bytes(passed_through), err

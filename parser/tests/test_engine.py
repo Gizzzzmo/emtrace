@@ -74,7 +74,7 @@ class Section:
         )
 
 
-def run(
+def run_bytes(
     tmp_path: Path,
     section: Section,
     stream: bytes,
@@ -82,7 +82,7 @@ def run(
     file_format: TraceInfoFormat = "binary",
     trace_info: Path | None = None,
     **kwargs: Any,
-) -> tuple[RunReport, str, list[Issue]]:
+) -> tuple[RunReport, bytes, list[Issue]]:
     if trace_info is None:
         trace_info = tmp_path / "section.bin"
         _ = trace_info.write_bytes(section.data)
@@ -95,6 +95,21 @@ def run(
         ostream=out.extend,
         issue_sink=sunk.append,
         **kwargs,
+    )
+    return report, bytes(out), sunk
+
+
+def run(
+    tmp_path: Path,
+    section: Section,
+    stream: bytes,
+    reader: Callable[[BytesIO], Callable[[int], bytes]] = lambda s: s.read,
+    file_format: TraceInfoFormat = "binary",
+    trace_info: Path | None = None,
+    **kwargs: Any,
+) -> tuple[RunReport, str, list[Issue]]:
+    report, out, sunk = run_bytes(
+        tmp_path, section, stream, reader, file_format, trace_info, **kwargs
     )
     return report, out.decode(), sunk
 
@@ -580,3 +595,311 @@ def test_debug_script_dumps_byte_trees(tmp_path: Path):
     text = "\n".join(lines)
     assert "arg 1: 'int'" in text
     assert "values [1, 2]" in text
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# COBS and COBS passthrough resynchronization (pathological cases)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _v2_passthrough_section(*records: bytes) -> Section:
+    return Section(*records, encoding_id=2, mgic_version=(2, 0), ptr_encoding_id=2)
+
+
+def _pt_frame(payload: bytes) -> bytes:
+    """One COBS passthrough frame on the wire: leading 0x00 + COBS body + trailing 0x00."""
+    return b"\x00" + cobs_encode(payload)
+
+
+def _int_event(section: Section, a: int, b: int) -> bytes:
+    return section.delta_pointer(1) + struct.pack("<ii", a, b)
+
+
+def test_cobs_recovers_after_dropped_byte_inside_frame(tmp_path: Path):
+    # Plain COBS: a dropped byte inside a multi-byte COBS block causes a
+    # premature 0x00 in the block; decoding must stop at the 0x00 and still
+    # decode frame 2.
+    section = Section(INT_RECORD, encoding_id=1, mgic_version=(2, 0), ptr_encoding_id=2)
+    f1 = cobs_encode(_int_event(section, 0x01020304, 0x05060708))
+    f2 = cobs_encode(_int_event(section, 3, 4))
+    # Drop the last non-zero byte inside f1's final COBS block.
+    corrupted_f1 = f1[:-2] + b"\x00"
+    report, out, _ = run(tmp_path, section, corrupted_f1 + f2)
+    assert out == "3 and 4\n"
+    assert any("zero in block" in e.message for e in report.errors)
+
+
+def test_cobs_recovers_after_spurious_zero_byte(tmp_path: Path):
+    section = Section(INT_RECORD, encoding_id=1, mgic_version=(2, 0), ptr_encoding_id=2)
+    f1 = cobs_encode(_int_event(section, 1, 2))
+    f2 = cobs_encode(_int_event(section, 3, 4))
+    report, out, _ = run(tmp_path, section, b"\x00" + f1 + b"\x00" + f2)
+    assert out == "1 and 2\n3 and 4\n"
+    assert len(report.errors) == 2
+    assert all("zero byte at start of frame" in e.message for e in report.errors)
+
+
+@pytest.mark.parametrize("encoding_id", [1, 2])
+def test_cobs_missing_terminator_at_eof_logs_event_and_reports_error(
+    tmp_path: Path, encoding_id: int
+):
+    section = Section(
+        INT_RECORD, encoding_id=encoding_id, mgic_version=(2, 0), ptr_encoding_id=2
+    )
+    frame = cobs_encode(_int_event(section, 7, 8))[:-1]  # strip trailing 0x00
+    stream = (b"hi\x00" + frame) if encoding_id == 2 else frame
+    report, out, _ = run(tmp_path, section, stream)
+    expected = "hi7 and 8\n" if encoding_id == 2 else "7 and 8\n"
+    assert out == expected
+    assert any("missing terminating zero byte" in e.message for e in report.errors)
+
+
+def test_cobs_passthrough_dropped_closing_zero_before_passthrough_and_frame(
+    tmp_path: Path,
+):
+    # Pathological A1: F1 loses its tail + closing 0x00 before "hello\n" + F2.
+    # The 0x00 opening F2 terminates the broken F1+"hello\n" run, leaving F2
+    # in what normal OUT mode would treat as passthrough.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    stream = f1[:-3] + b"hello\n" + f2 + b"world\n" + f3
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "3 and 4\nworld\n5 and 6\n"
+    assert not report.ok
+
+
+def test_cobs_passthrough_dropped_zero_from_escaped_null(tmp_path: Path):
+    # Pathological A2: dropping one 0x00 from an escaped null 0x00 0x00 turns
+    # "b" into a broken frame ending at F1's opening 0x00, placing F1 into
+    # what would otherwise be passthrough.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    stream = b"a\x00b" + f1 + b"c" + f2
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "a1 and 2\nc3 and 4\n"
+    assert not report.ok
+
+
+def test_cobs_passthrough_spurious_zero_in_passthrough_text(tmp_path: Path):
+    # Pathological A3: a spurious 0x00 in passthrough text flips parity so
+    # "world\n" is tried as a frame and F1 lands in OUT mode.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    stream = b"hello\x00world\n" + f1 + b"after\n" + f2
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "hello1 and 2\nafter\n3 and 4\n"
+    assert not report.ok
+
+
+def test_cobs_passthrough_dropped_opening_zero_of_first_frame(tmp_path: Path):
+    # Pathological A4: opening 0x00 of F1 is dropped; F1 is passed through,
+    # then "hello\n" triggers a frame error at F2's opening 0x00, and F2
+    # (sitting in what would otherwise be passthrough) resynchronizes the stream.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1_body = cobs_encode(_int_event(section, 1, 2))  # missing leading 0x00
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    stream = f1_body + b"hello\n" + f2 + b"world\n" + f3
+    report, out, _ = run_bytes(tmp_path, section, stream)
+    assert out.endswith(b"3 and 4\nworld\n5 and 6\n")
+    assert not report.ok
+
+
+def test_cobs_passthrough_spurious_zero_in_frame_followed_by_consecutive_frames(
+    tmp_path: Path,
+):
+    # Pathological B1: a spurious 0x00 splits F1 into F1_a and F1_b, followed
+    # by consecutive frames F2 and F3 (separated by 0x00 0x00, which looks like
+    # an escaped null). Resync must treat 0x00 0x00 as a possible frame start,
+    # recover F2 and F3, and NOT dump F1_b to stdout as passthrough.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    split = len(f1) // 2
+    corrupted_f1 = f1[:split] + b"\x00" + f1[split:]
+    stream = corrupted_f1 + f2 + f3
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "3 and 4\n5 and 6\n"
+    assert len(report.errors) == 2
+
+
+def test_cobs_passthrough_spurious_zero_in_frame_followed_by_passthrough_and_frame(
+    tmp_path: Path,
+):
+    # Pathological B2: backward parity deduction distinguishes F1's broken tail
+    # (deduced as IN -> reported as error, not stdout) from real passthrough
+    # "hello\n" (deduced as OUT -> emitted cleanly) before F2.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    split = len(f1) // 2
+    corrupted_f1 = f1[:split] + b"\x00" + f1[split:]
+    stream = corrupted_f1 + b"hello\n" + f2
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "hello\n3 and 4\n"
+    assert len(report.errors) == 2
+
+
+def test_cobs_passthrough_two_corrupted_frames_before_valid_frames(tmp_path: Path):
+    # Pathological B3: F1 and F2 both suffer COBS "zero in block" drops
+    # back-to-back, followed by F3 behind a 0x00 0x00 boundary.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 0x01020304, 0x05060708))
+    f2 = _pt_frame(_int_event(section, 0x11121314, 0x15161718))
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    stream = (f1[:-2] + b"\x00") + (f2[:-2] + b"\x00") + f3
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "5 and 6\n"
+    assert len(report.errors) == 2
+    assert all("zero in block" in e.message for e in report.errors)
+
+
+def test_cobs_passthrough_valid_cobs_bad_pointer_between_corrupted_and_valid(
+    tmp_path: Path,
+):
+    # F1 has a COBS error, F2 is valid COBS with a bad record pointer, and F3
+    # is valid — all separated by 0x00 0x00. Backward deduction routes F2 to
+    # emtrace so its pointer error is reported instead of dumping bytes.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 0x01020304, 0x05060708))
+    f2_bad_ptr = _pt_frame(b"\x7f\x7f\x7f\x7f")
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    stream = (f1[:-2] + b"\x00") + f2_bad_ptr + f3
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "5 and 6\n"
+    assert any("zero in block" in e.message for e in report.errors)
+    assert any("cannot decode the trace" in e.message for e in report.errors)
+
+
+def test_cobs_passthrough_cobs_valid_decoy_after_dropped_zero(tmp_path: Path):
+    # Pathological C1: after a dropped 0x00, b"\x03ab" is valid COBS (decodes
+    # to b"ab"), so only emtrace detects the invalid record pointer and triggers
+    # desync via skip_remaining=True; F1 immediately after recovers.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    stream = b"a\x00\x03ab" + f1 + b"c" + f2
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "a1 and 2\nc3 and 4\n"
+    assert not report.ok
+
+
+def test_cobs_passthrough_binary_decoy_in_passthrough_preserved_while_desynced(
+    tmp_path: Path,
+):
+    # Pathological C2: while desynced after F1_bad, legitimate binary
+    # passthrough b"\x03AB\x00CD" contains valid COBS bytes b"\x03AB" and an
+    # escaped null 0x00 0x00. Because resync validates candidate frames at the
+    # emtrace layer, b"\x03AB" is NOT falsely treated as a frame.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 0x01020304, 0x05060708))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    stream = (f1[:-2] + b"\x00") + b"\x03AB\x00\x00CD" + f2
+    report, out, _ = run_bytes(tmp_path, section, stream)
+    assert out == b"\x03AB\x00CD3 and 4\n"
+    assert len(report.errors) == 1
+    assert "zero in block" in report.errors[0].message
+
+
+def test_cobs_passthrough_leftover_bytes_triggers_desync_and_recovers(tmp_path: Path):
+    # Pathological C3: F1 loses its closing 0x00 before COBS-valid passthrough
+    # b"\x03xy", creating a single valid COBS frame with leftover bytes whose
+    # trailing 0x00 is actually F2's opening 0x00. F1 must still be logged,
+    # leftover bytes reported, and F2 + "after\n" + F3 recovered.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1_no_close = _pt_frame(_int_event(section, 1, 2))[:-1]
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    stream = f1_no_close + b"\x03xy" + f2 + b"after\n" + f3
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "1 and 2\n3 and 4\nafter\n5 and 6\n"
+    assert any("leftover" in e.message for e in report.errors)
+
+
+def test_cobs_passthrough_one_byte_drop_before_consecutive_frame(tmp_path: Path):
+    # Pathological C4: dropping 1 byte inside F1's COBS block immediately
+    # before F2.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 0x01020304, 0x05060708))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    stream = (f1[:-2] + b"\x00") + f2
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "3 and 4\n"
+    assert len(report.errors) == 1
+    assert "zero in block" in report.errors[0].message
+
+
+def test_cobs_passthrough_escaped_null_immediately_after_corrupted_frame(
+    tmp_path: Path,
+):
+    # Pathological C10: corrupted F1 followed by an escaped null + "hi\n" + F2
+    # preserves the literal null byte in passthrough.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 0x01020304, 0x05060708))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    stream = (f1[:-2] + b"\x00") + b"\x00\x00hi\n" + f2
+    report, out, _ = run_bytes(tmp_path, section, stream)
+    assert out == b"\x00hi\n3 and 4\n"
+    assert len(report.errors) == 1
+    assert "zero in block" in report.errors[0].message
+
+
+def test_cobs_passthrough_missing_terminator_at_eof_after_resync(tmp_path: Path):
+    # Desynced stream whose only intact frame is at EOF missing its trailing 0x00:
+    # still logs the final trace and reports both the earlier error and the
+    # missing terminator.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2_no_zero = _pt_frame(_int_event(section, 3, 4))[:-1]
+    stream = f1[:-3] + b"hello\n" + f2_no_zero
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "3 and 4\n"
+    assert any("missing terminating zero byte" in e.message for e in report.errors)
+
+
+def test_cobs_passthrough_strictly_reactive_preserves_binary_passthrough(
+    tmp_path: Path,
+):
+    # While synchronized, valid binary passthrough containing 0x00 0x00 +
+    # bytes identical to a real encoded trace event + 0x00 0x00 must NOT be
+    # misinterpreted as a trace event.
+    section = _v2_passthrough_section(INT_RECORD)
+    event_body = cobs_encode(_int_event(section, 9, 10))[:-1]
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    stream = b"bin\x00\x00" + event_body + b"\x00\x00end" + f1
+    report, out, _ = run_bytes(tmp_path, section, stream)
+    assert report.ok, report.errors
+    assert out == b"bin\x00" + event_body + b"\x00end1 and 2\n"
+
+
+def test_cobs_passthrough_double_corruption_still_recovers_tail(tmp_path: Path):
+    # Two separate 0x00 drops in the same stream still recover all intact frames
+    # that follow.
+    section = _v2_passthrough_section(INT_RECORD)
+    f1 = _pt_frame(_int_event(section, 1, 2))
+    f2 = _pt_frame(_int_event(section, 3, 4))
+    f3 = _pt_frame(_int_event(section, 5, 6))
+    stream = f1[:-3] + b"one\n" + f2[:-3] + b"two\n" + f3 + b"tail\n"
+    report, out, _ = run(tmp_path, section, stream)
+    assert out.endswith("5 and 6\ntail\n")
+    assert not report.ok
+
+
+def test_cobs_passthrough_v1_calibrated_recovers_before_and_after_calibration(
+    tmp_path: Path,
+):
+    # v1 calibrated pointers: corrupted frame before calibration AND corrupted
+    # frame with dropped closing 0x00 after calibration both recover.
+    section = Section(INT_RECORD, encoding_id=2)
+    cal = _pt_frame(section.pointer(0))
+    f1 = _pt_frame(section.pointer(1) + struct.pack("<ii", 1, 2))
+    f2 = _pt_frame(section.pointer(1) + struct.pack("<ii", 3, 4))
+    stream = b"\x00\x05bad\x00" + cal + f1[:-3] + b"text\n" + f2 + b"ok\n"
+    report, out, _ = run(tmp_path, section, stream)
+    assert out == "3 and 4\nok\n"
+    assert not report.ok

@@ -14,6 +14,7 @@ Run long fuzzing sessions with ``just fuzz`` (Hypothesis profile ``fuzz``).
 from __future__ import annotations
 
 import contextlib
+import struct
 import tempfile
 from collections.abc import Callable
 from functools import cache
@@ -32,12 +33,14 @@ from emtrace.section.records import (
     parse_record,
 )
 from emtrace.section.type_tree import Size, SizeKind, TypeNode
+from emtrace.stream.cobs import cobs_decode
 from emtrace.stream.decoding import BUILTIN_DECODERS, default_registry
 from emtrace.stream.engine import emtrace
 from emtrace.stream.formatters import FORMATTERS
 from emtrace.stream.framing import (
     ByteNode,
     ByteReader,
+    CobsFrameReader,
     FramingError,
     frame_args,
     frame_value,
@@ -57,6 +60,7 @@ from .builders import (
     encode_delta_pointer,
     encode_pointer,
     encode_value,
+    leaf,
     record_offsets,
 )
 
@@ -373,6 +377,25 @@ def test_stage2_and_formatting_are_total(args: list[TypeNode], data: bytes, fmt:
 _TMP = Path(tempfile.mkdtemp(prefix="emtrace-fuzz-"))
 
 
+def _encode_stream(draw: st.DrawFn, encoding_id: int, events: list[bytes]) -> bytes:
+    if encoding_id == 0:
+        return b"".join(events)
+    if encoding_id == 1:
+        return b"".join(cobs_encode(e) for e in events)
+    # COBS passthrough: interleave optional passthrough (with escaped nulls)
+    # and 0x00-prefixed COBS frames.
+    parts: list[bytes] = []
+    for e in events:
+        if draw(st.booleans()):
+            pt = draw(st.binary(max_size=12))
+            parts.append(pt.replace(b"\x00", b"\x00\x00"))
+        parts.append(b"\x00" + cobs_encode(e))
+    if draw(st.booleans()):
+        pt = draw(st.binary(max_size=12))
+        parts.append(pt.replace(b"\x00", b"\x00\x00"))
+    return b"".join(parts)
+
+
 @st.composite
 def streams(draw: st.DrawFn) -> tuple[bytes, bytes]:
     """A section and a (possibly corrupted) stream of events for it."""
@@ -398,16 +421,13 @@ def streams(draw: st.DrawFn) -> tuple[bytes, bytes]:
             events.append(encode_pointer(offsets[index], 4, 2) + payload)
         else:
             events.append(draw(st.binary(max_size=24)))
-    if encoding_id == 0:
-        stream = b"".join(events)
-    else:
-        stream = b"".join(cobs_encode(e) for e in events)
+    stream = _encode_stream(draw, encoding_id, events)
     if draw(st.booleans()):
         stream = draw(corrupted(stream))
     return section, stream
 
 
-def _run(section: bytes, stream: bytes, **kwargs: Any) -> None:
+def _run(section: bytes, stream: bytes, **kwargs: Any) -> bytes:
     path = _TMP / "section.bin"
     _ = path.write_bytes(section)
     out = bytearray()
@@ -416,18 +436,19 @@ def _run(section: bytes, stream: bytes, **kwargs: Any) -> None:
     )
     for issue in [*report.errors, *report.warnings]:
         assert isinstance(issue.message, str)
+    return bytes(out)
 
 
 @given(streams(), st.booleans())
 def test_engine_is_total(section_and_stream: tuple[bytes, bytes], drop: bool):
     section, stream = section_and_stream
-    _run(section, stream, drop_undecodable=drop)
+    _ = _run(section, stream, drop_undecodable=drop)
 
 
 @given(st.data())
 def test_engine_is_total_on_corrupted_sections(data: st.DataObject):
     section, stream = data.draw(streams())
-    _run(data.draw(corrupted(section)), stream)
+    _ = _run(data.draw(corrupted(section)), stream)
 
 
 @st.composite
@@ -461,10 +482,7 @@ def delta_streams(draw: st.DrawFn) -> tuple[bytes, bytes]:
             events.append(encode_delta_pointer(offsets[index], offsets[0], 2) + payload)
         else:
             events.append(draw(st.binary(max_size=24)))
-    if encoding_id == 0:
-        stream = b"".join(events)
-    else:
-        stream = b"".join(cobs_encode(e) for e in events)
+    stream = _encode_stream(draw, encoding_id, events)
     if draw(st.booleans()):
         stream = draw(corrupted(stream))
     return section, stream
@@ -473,4 +491,74 @@ def delta_streams(draw: st.DrawFn) -> tuple[bytes, bytes]:
 @given(delta_streams())
 def test_engine_is_total_on_delta_streams(section_and_stream: tuple[bytes, bytes]):
     section, stream = section_and_stream
-    _run(section, stream)
+    _ = _run(section, stream)
+
+
+@given(st.binary(max_size=600))
+def test_cobs_round_trip(data: bytes):
+    encoded = cobs_encode(data)
+    assert cobs_decode(encoded[:-1]) == (data, None)
+    reader = CobsFrameReader(BytesIO(encoded).read, passthrough=False)
+    assert reader.next_frame() == (b"", True)
+    assert bytes(reader.buffer) == data
+    assert reader.next_frame() == (b"", False)
+
+
+@cache
+def _resync_section() -> tuple[bytes, list[int]]:
+    mgic = build_mgic_record(
+        ptr_size=4,
+        encoding_id=2,
+        alignment_power=2,
+        ptr_encoding_id=2,
+        magic_version=(2, 0),
+    )
+    rec = build_trce_record("{0}+{1}\n", args=[leaf("int", 4), leaf("int", 4)])
+    records = [mgic, rec]
+    return build_section(records, 2), record_offsets(records, 2)
+
+
+@given(
+    prefix=st.binary(max_size=80),
+    a1=st.integers(-(2**31), 2**31 - 1),
+    b1=st.integers(-(2**31), 2**31 - 1),
+    a2=st.integers(-(2**31), 2**31 - 1),
+    b2=st.integers(-(2**31), 2**31 - 1),
+)
+def test_cobs_passthrough_always_resynchronizes_after_arbitrary_prefix(
+    prefix: bytes, a1: int, b1: int, a2: int, b2: int
+):
+    """After *any* arbitrary byte prefix, an intact passthrough+frame tail resyncs."""
+    section, offsets = _resync_section()
+    ptr = encode_delta_pointer(offsets[1], offsets[0], 2)
+    f1 = b"\x00" + cobs_encode(ptr + struct.pack("<ii", a1, b1))
+    f2 = b"\x00" + cobs_encode(ptr + struct.pack("<ii", a2, b2))
+    stream = prefix + b"SYNC_PT\n" + f1 + b"TAIL_MID\n" + f2 + b"TAIL_END\n"
+    out = _run(section, stream)
+    expected_tail = f"{a2}+{b2}\nTAIL_END\n".encode()
+    assert out.endswith(expected_tail)
+
+
+@given(
+    junk=st.binary(max_size=60),
+    a=st.integers(-(2**31), 2**31 - 1),
+    b=st.integers(-(2**31), 2**31 - 1),
+)
+def test_cobs_passthrough_resynchronizes_across_escaped_null_after_error(
+    junk: bytes, a: int, b: int
+):
+    """Once desynced by a corrupted frame, consecutive frames after 0x00 0x00 recover."""
+    section, offsets = _resync_section()
+    ptr = encode_delta_pointer(offsets[1], offsets[0], 2)
+    f1 = b"\x00" + cobs_encode(ptr + struct.pack("<ii", a, b))
+    f2 = b"\x00" + cobs_encode(ptr + struct.pack("<ii", a ^ 1, b ^ 1))
+    stream = (
+        b"\x00\x05bad\x00"
+        + junk.replace(b"\x00", b"\x00\x00")
+        + b"\x00\x00"
+        + f1[1:]
+        + f2
+    )
+    out = _run(section, stream)
+    expected = f"{a}+{b}\n{a ^ 1}+{b ^ 1}\n".encode()
+    assert out.endswith(expected)

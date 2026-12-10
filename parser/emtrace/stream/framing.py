@@ -16,6 +16,7 @@ framed (e.g. to re-interpret it with a different type tree).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, NoReturn, override
@@ -23,7 +24,7 @@ from typing import Literal, NoReturn, override
 from ..errors import Issue
 from ..section.records import MAX_NESTING_DEPTH, TraceRecord
 from ..section.type_tree import TypeNode
-from .cobs import cobs_get_frame
+from .cobs import MISSING_TERMINATOR_ERROR, cobs_decode
 
 __all__ = [
     "ByteNode",
@@ -51,6 +52,9 @@ _MAX_ZERO_SIZE_ELEMENTS = 1 << 16
 #: Upper bound for the number of values per event that consume no bytes
 #: (nested repetitions of those could otherwise multiply without bound).
 _MAX_ZERO_SIZE_VALUES = 1 << 16
+#: Upper bound on raw bytes buffered while scanning for resynchronization in
+#: COBS passthrough mode before flushing the oldest segments forward.
+_MAX_RESYNC_BUFFER = 1 << 20
 
 
 class FramingError(Exception):
@@ -211,44 +215,364 @@ class CobsFrameReader(FrameReader):
 
     Like :class:`RawFrameReader`, the *istream* must only return fewer than
     *n* bytes at its end (see ``_read_fully`` in
-    :mod:`emtrace.stream.engine`); COBS decoding relies on getting the
-    requested block sizes.
+    :mod:`emtrace.stream.engine`).
 
-    COBS frames are self-delimiting: any unread remainder of the current
-    frame is discarded together with its buffer, so *skip_remaining* needs no
-    special handling here.
+    In plain COBS mode, every ``0x00`` byte terminates a frame, so the reader
+    never consumes bytes past a ``0x00`` delimiter and recovers immediately on
+    the following frame after any COBS error.
+
+    In COBS passthrough mode (*passthrough* = ``True``), a dropped or inserted
+    ``0x00`` can invert the reader's inside-frame / passthrough parity. Once
+    an error occurs — either a COBS syntax error or the caller signalling
+    *skip_remaining* = ``True`` — the reader enters a reactive
+    resynchronization mode that tests every subsequent ``0x00``-delimited
+    non-zero run (whether it would normally be interpreted as passthrough or
+    appears after an escaped null ``0x00 0x00``) as a candidate COBS frame.
+    Supplying *validate_frame* lets the caller require that a candidate also
+    passes higher-level validation (e.g. valid emtrace record pointer and exact
+    argument framing) before resynchronization succeeds.
     """
 
     def __init__(
-        self, istream: Callable[[int], bytes], passthrough: bool = False
+        self,
+        istream: Callable[[int], bytes],
+        passthrough: bool = False,
+        validate_frame: Callable[[bytes], bool] | None = None,
+        *,
+        max_resync_buffer: int = _MAX_RESYNC_BUFFER,
     ) -> None:
         super().__init__(bytearray())
         self._istream: Callable[[int], bytes] = istream
         self._passthrough: bool = passthrough
+        self.validate_frame: Callable[[bytes], bool] | None = validate_frame
+        self._max_resync_buffer: int = max_resync_buffer
+        self._peeked: int | None = None
+        self._eof: bool = False
+        self._desynced: bool = False
+        self._last_was_frame_zero: bool = False
+        self._desync_prev_state: int = 0
+        self._desync_prefix_pt: bytearray = bytearray()
+        # Each entry is (passed_through, payload):
+        # - bytes: decoded frame payload
+        # - Issue: frame error
+        # - None: trailing passthrough at EOF
+        self._pending: deque[tuple[bytes, bytes | Issue | None]] = deque()
+
+    @property
+    def passthrough(self) -> bool:
+        """Whether the reader decodes COBS passthrough framing."""
+        return self._passthrough
+
+    @staticmethod
+    def _cobs_issue(err: str, partial: bytes) -> Issue:
+        return Issue.error(
+            f"COBS decoding error: {err}. decoded frame until error: {partial.hex(' ')}"
+        )
+
+    def _read_byte(self) -> int | None:
+        if self._peeked is not None:
+            byte = self._peeked
+            self._peeked = None
+            return byte
+        if self._eof:
+            return None
+        chunk = self._istream(1)
+        if not chunk:
+            self._eof = True
+            return None
+        return chunk[0]
+
+    def _unread_byte(self, byte: int) -> None:
+        assert self._peeked is None
+        self._peeked = byte
+
+    def _read_zeros(self) -> int:
+        """Consume all consecutive ``0x00`` bytes and return how many there were."""
+        count = 0
+        while True:
+            byte = self._read_byte()
+            if byte is None:
+                return count
+            if byte != 0:
+                self._unread_byte(byte)
+                return count
+            count += 1
+
+    def _read_nonzero(self) -> tuple[bytes, bool]:
+        """Read non-zero bytes until ``0x00`` or EOF without consuming the ``0x00``."""
+        buf = bytearray()
+        while True:
+            byte = self._read_byte()
+            if byte is None:
+                return bytes(buf), False
+            if byte == 0:
+                self._unread_byte(0)
+                return bytes(buf), True
+            buf.append(byte)
+
+    def _pop_pending(self) -> tuple[bytes, bool | Issue]:
+        passed_through, item = self._pending.popleft()
+        if item is None:
+            return passed_through, False
+        if isinstance(item, Issue):
+            return passed_through, item
+        self.buffer.extend(item)
+        return passed_through, True
+
+    def _next_plain_frame(self) -> tuple[bytes, bool | Issue]:
+        byte = self._read_byte()
+        if byte is None:
+            return b"", False
+        if byte == 0:
+            return b"", self._cobs_issue("zero byte at start of frame", b"")
+
+        self._unread_byte(byte)
+        raw, terminated = self._read_nonzero()
+        if terminated:
+            delim = self._read_byte()
+            assert delim == 0
+
+        decoded, err = cobs_decode(raw, terminated=terminated)
+        if err == MISSING_TERMINATOR_ERROR:
+            self.buffer.extend(decoded)
+            self._pending.append((b"", self._cobs_issue(err, decoded)))
+            return b"", True
+        if err is not None:
+            return b"", self._cobs_issue(err, decoded)
+
+        self.buffer.extend(decoded)
+        return b"", True
+
+    def _next_passthrough_frame(self) -> tuple[bytes, bool | Issue]:
+        passed_through = bytearray()
+        while True:
+            chunk, stopped_at_zero = self._read_nonzero()
+            passed_through.extend(chunk)
+            if not stopped_at_zero:
+                return bytes(passed_through), False
+
+            zeros = self._read_zeros()
+            assert zeros >= 1
+            next_byte = self._read_byte()
+            if next_byte is None:
+                passed_through.extend(b"\x00" * (zeros // 2))
+                return bytes(passed_through), False
+            self._unread_byte(next_byte)
+
+            if zeros % 2 == 0:
+                passed_through.extend(b"\x00" * (zeros // 2))
+                continue
+
+            passed_through.extend(b"\x00" * ((zeros - 1) // 2))
+            break
+
+        raw, terminated = self._read_nonzero()
+        if terminated:
+            delim = self._read_byte()
+            assert delim == 0
+            self._last_was_frame_zero = True
+        else:
+            self._last_was_frame_zero = False
+
+        decoded, err = cobs_decode(raw, terminated=terminated)
+        if err == MISSING_TERMINATOR_ERROR:
+            self.buffer.extend(decoded)
+            self._pending.append((b"", self._cobs_issue(err, decoded)))
+            return bytes(passed_through), True
+        if err is not None:
+            if terminated:
+                self._desynced = True
+                self._desync_prev_state = 1
+                self._desync_prefix_pt.clear()
+            return bytes(passed_through), self._cobs_issue(err, decoded)
+
+        self.buffer.extend(decoded)
+        return bytes(passed_through), True
+
+    def _is_valid_candidate(self, raw: bytes) -> bytes | None:
+        decoded, err = cobs_decode(raw, terminated=True)
+        if err is not None:
+            return None
+        if self.validate_frame is not None and not self.validate_frame(decoded):
+            return None
+        return decoded
+
+    def _enqueue_failed_in_segment(
+        self, pt: bytearray, raw: bytes, *, terminated: bool
+    ) -> None:
+        decoded, err = cobs_decode(raw, terminated=terminated)
+        if err == MISSING_TERMINATOR_ERROR:
+            self._pending.append((bytes(pt), decoded))
+            self._pending.append((b"", self._cobs_issue(err, decoded)))
+        elif err is not None:
+            self._pending.append((bytes(pt), self._cobs_issue(err, decoded)))
+        else:
+            self._pending.append((bytes(pt), decoded))
+
+    def _enqueue_resynced(
+        self,
+        prefix_pt: bytearray,
+        segments: list[tuple[int, bytes]],
+        final_zeros: int,
+        decoded: bytes,
+    ) -> None:
+        """Resolve buffered desync *segments* backward from the valid frame *decoded*.
+
+        In COBS passthrough, every zero run of length *k* transitions between
+        passthrough (0) and frame (1) as ``s_next = s_prev ^ (k & 1)`` with
+        ``(k - s_prev - s_next) // 2`` escaped null bytes. Since *decoded* is
+        known to be a frame (1), we deduce the parity of every preceding
+        segment in *segments* backward.
+        """
+        pt = bytearray(prefix_pt)
+        if not segments:
+            pt.extend(b"\x00" * (max(0, final_zeros - 1) // 2))
+            self._pending.append((bytes(pt), decoded))
+            return
+
+        states = [0] * len(segments)
+        s_next = 1
+        k_next = final_zeros
+        for i in range(len(segments) - 1, -1, -1):
+            s_i = s_next ^ (k_next & 1)
+            states[i] = s_i
+            s_next = s_i
+            k_next = segments[i][0]
+
+        pt.extend(b"\x00" * (max(0, segments[0][0] - states[0]) // 2))
+        for i, (_, raw) in enumerate(segments):
+            s_i = states[i]
+            if s_i == 0:
+                pt.extend(raw)
+            else:
+                self._enqueue_failed_in_segment(pt, raw, terminated=True)
+                pt.clear()
+            s_after = states[i + 1] if i + 1 < len(segments) else 1
+            k_between = segments[i + 1][0] if i + 1 < len(segments) else final_zeros
+            pt.extend(b"\x00" * (max(0, k_between - s_i - s_after) // 2))
+
+        self._pending.append((bytes(pt), decoded))
+
+    def _flush_segments_forward(
+        self,
+        prefix_pt: bytearray,
+        segments: list[tuple[int, bytes]],
+        s_prev: int,
+        *,
+        last_terminated: bool,
+    ) -> tuple[bytearray, int]:
+        """Resolve *segments* forward from assumed state *s_prev*."""
+        pt = bytearray(prefix_pt)
+        last_index = len(segments) - 1
+        for i, (k_i, raw) in enumerate(segments):
+            s_i = s_prev ^ (k_i & 1)
+            pt.extend(b"\x00" * (max(0, k_i - s_prev - s_i) // 2))
+            if s_i == 0:
+                pt.extend(raw)
+            else:
+                terminated = True if i < last_index else last_terminated
+                self._enqueue_failed_in_segment(pt, raw, terminated=terminated)
+                pt.clear()
+            s_prev = s_i
+        return pt, s_prev
+
+    def _resync_passthrough(self) -> tuple[bytes, bool | Issue]:
+        leading_zeros = 1 if self._last_was_frame_zero else 0
+        self._last_was_frame_zero = False
+        prefix_pt = bytearray(self._desync_prefix_pt)
+        self._desync_prefix_pt.clear()
+        s_start = self._desync_prev_state
+
+        segments: list[tuple[int, bytes]] = []
+        buffered_bytes = 0
+        trailing_zeros = 0
+        last_terminated = True
+
+        while True:
+            zeros = leading_zeros + self._read_zeros()
+            leading_zeros = 0
+
+            raw, stopped_at_zero = self._read_nonzero()
+            if not raw:
+                trailing_zeros = zeros
+                break
+
+            if stopped_at_zero:
+                if zeros >= 1:
+                    decoded = self._is_valid_candidate(raw)
+                    if decoded is not None:
+                        delim = self._read_byte()
+                        assert delim == 0
+                        self._last_was_frame_zero = True
+                        self._desynced = False
+                        self._enqueue_resynced(prefix_pt, segments, zeros, decoded)
+                        return self._pop_pending()
+
+                segments.append((zeros, raw))
+                buffered_bytes += zeros + len(raw)
+
+                if buffered_bytes > self._max_resync_buffer:
+                    prefix_pt, s_start = self._flush_segments_forward(
+                        prefix_pt, segments, s_start, last_terminated=True
+                    )
+                    segments.clear()
+                    buffered_bytes = 0
+                    if self._pending:
+                        self._desync_prefix_pt = prefix_pt
+                        self._desync_prev_state = s_start
+                        return self._pop_pending()
+            else:
+                # EOF right after `raw` (no trailing 0x00). If we have a
+                # higher-level frame validator and `raw` is a complete COBS
+                # frame missing only its trailing 0x00, resynchronize on it
+                # so the final message is still logged alongside the error.
+                if zeros >= 1 and self.validate_frame is not None:
+                    decoded, err = cobs_decode(raw, terminated=False)
+                    if err == MISSING_TERMINATOR_ERROR and self.validate_frame(decoded):
+                        self._last_was_frame_zero = False
+                        self._desynced = False
+                        self._enqueue_resynced(prefix_pt, segments, zeros, decoded)
+                        self._pending.append((b"", self._cobs_issue(err, decoded)))
+                        return self._pop_pending()
+
+                segments.append((zeros, raw))
+                last_terminated = False
+                trailing_zeros = 0
+                break
+
+        # Reached EOF without finding a valid resynchronization frame.
+        self._desynced = False
+        self._last_was_frame_zero = False
+        pt, s_end = self._flush_segments_forward(
+            prefix_pt, segments, s_start, last_terminated=last_terminated
+        )
+        pt.extend(b"\x00" * (max(0, trailing_zeros - s_end) // 2))
+        if pt:
+            self._pending.append((bytes(pt), None))
+        if self._pending:
+            return self._pop_pending()
+        return b"", False
 
     @override
     def next_frame(self, skip_remaining: bool = False) -> tuple[bytes, bool | Issue]:
         self.buffer.clear()
         self.pos: int = 0
 
-        decoded_cobs_frame, passed_through, err = cobs_get_frame(
-            self._istream, self._passthrough
-        )
+        if self._pending:
+            return self._pop_pending()
 
-        if err is not None:
-            partial = decoded_cobs_frame or b""
-            return passed_through, Issue.error(
-                f"COBS decoding error: {err}. "
-                f"decoded frame until error: {partial.hex(' ')}"
-            )
+        if not self._passthrough:
+            return self._next_plain_frame()
 
-        # A None frame (and no error) signals the end of the stream. An empty
-        # bytes object is a valid (empty) COBS frame.
-        if decoded_cobs_frame is None:
-            return passed_through, False
+        if skip_remaining and not self._desynced:
+            self._desynced = True
+            self._desync_prev_state = 1 if self._last_was_frame_zero else 0
+            self._desync_prefix_pt.clear()
 
-        self.buffer.extend(decoded_cobs_frame)
-        return passed_through, True
+        if self._desynced:
+            return self._resync_passthrough()
+
+        return self._next_passthrough_frame()
 
     @property
     @override

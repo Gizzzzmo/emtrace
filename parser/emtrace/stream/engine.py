@@ -24,7 +24,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, override
 
 from ..errors import Issue, Report
 from ..exe._lief import find_section_bytes, parse_binary
@@ -353,6 +353,55 @@ def _resolve_section_base(
     return base, None
 
 
+class _BufferFrameReader(FrameReader):
+    """Single-frame in-memory :class:`FrameReader` for validating candidate frames."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(bytearray(data))
+
+    @override
+    def next_frame(self, skip_remaining: bool = False) -> tuple[bytes, bool | Issue]:
+        return b"", False
+
+    @property
+    @override
+    def bounded(self) -> bool:
+        return True
+
+    @property
+    @override
+    def remaining(self) -> int:
+        return len(self.buffer) - self.pos
+
+    @override
+    def ensure(self, n: int) -> bool:
+        return self.pos + n <= len(self.buffer)
+
+    @override
+    def available(self) -> int:
+        return len(self.buffer) - self.pos
+
+
+def _validate_emtrace_frame(
+    frame_bytes: bytes,
+    pointers: PointerDecoder,
+    trace_info: TraceInfo,
+) -> bool:
+    """Return whether *frame_bytes* decodes cleanly as a complete trace event."""
+    probe = _BufferFrameReader(frame_bytes)
+    try:
+        section_offset = pointers.read(probe)
+    except PointerDecodeError:
+        return False
+    if section_offset is None:
+        return False
+    record = trace_info.lookup(section_offset)
+    if isinstance(record, list):
+        return False
+    event = frame_args(record, probe)
+    return event.error is None and probe.remaining == 0
+
+
 def _prepare_pointers(
     reader: FrameReader,
     mgic: MgicRecord,
@@ -360,63 +409,85 @@ def _prepare_pointers(
     load_offset: int | None,
     section_address: int | None,
     trace: Callable[..., None],
-) -> tuple[PointerDecoder | None, bytes, Issue | None]:
+    issues: _Issues,
+) -> tuple[PointerDecoder | None, bytes]:
     """Build the pointer decoder for *mgic* and consume any setup frame."""
     if mgic.ptr_encoding_id == PTR_ENCODING_CALIBRATED:
-        return _read_mgic_pointer(reader, mgic, trace)
+        return _read_mgic_pointer(reader, mgic, trace, issues)
 
     if mgic.ptr_encoding_id == PTR_ENCODING_MGIC_DELTA:
         return (
             MgicDeltaPointerDecoder(mgic.record_start, 1 << mgic.alignment_power),
             b"",
-            None,
         )
 
     if mgic.ptr_encoding_id == PTR_ENCODING_ABSOLUTE:
         base, issue = _resolve_section_base(mgic, loaded, load_offset, section_address)
         if issue is not None:
-            return None, b"", issue
+            issues.emit(issue)
+            return None, b""
         assert base is not None
-        return ShiftedPointerDecoder.absolute(mgic, base), b"", None
+        return ShiftedPointerDecoder.absolute(mgic, base), b""
 
-    return (
-        None,
-        b"",
+    issues.emit(
         Issue.error(
             f"Unknown pointer encoding id {mgic.ptr_encoding_id} in the MGIC record."
-        ),
+        )
     )
+    return None, b""
 
 
 def _read_mgic_pointer(
     reader: FrameReader,
     mgic: MgicRecord,
     trace: Callable[..., None],
-) -> tuple[PointerDecoder | None, bytes, Issue | None]:
+    issues: _Issues,
+) -> tuple[PointerDecoder | None, bytes]:
     """Advance past the MGIC-pointer frame and return a calibrated decoder."""
-    passed_through, status = reader.next_frame()
-    if isinstance(status, Issue):
-        return None, passed_through, status
-    if not status:
-        return (
-            None,
-            passed_through,
-            Issue.error("Stream ended before the address of the MGIC record was read."),
-        )
-    if reader.bounded:
-        trace(f"COBS frame: {reader.buffer.hex(' ')}")
+    passed_through = bytearray()
+    prev_validator: Callable[[bytes], bool] | None = None
+    if isinstance(reader, CobsFrameReader):
+        prev_validator = reader.validate_frame
+        if prev_validator is None:
+            reader.validate_frame = lambda frame: len(frame) == mgic.ptr_size
 
-    pointers = calibrate_pointer_decoder(reader, mgic)
-    if pointers is None:
-        return (
-            None,
-            passed_through,
-            Issue.error(
-                f"Stream ended in the middle of the address of the MGIC record "
-                f"(got {reader.buffer.hex(' ')})."
-            ),
-        )
-    return pointers, passed_through, None
+    try:
+        skip = False
+        while True:
+            pt, status = reader.next_frame(skip_remaining=skip)
+            skip = False
+            passed_through.extend(pt)
+            if isinstance(status, Issue):
+                issues.emit(status)
+                if reader.bounded:
+                    continue
+                return None, bytes(passed_through)
+            if not status:
+                issues.emit(
+                    Issue.error(
+                        "Stream ended before the address of the MGIC record was read."
+                    )
+                )
+                return None, bytes(passed_through)
+            if reader.bounded:
+                trace(f"COBS frame: {reader.buffer.hex(' ')}")
+
+            pointers = calibrate_pointer_decoder(reader, mgic)
+            if pointers is None:
+                issues.emit(
+                    Issue.error(
+                        f"Stream ended in the middle of the address of the MGIC record "
+                        f"(got {reader.buffer.hex(' ')})."
+                    )
+                )
+                if reader.bounded:
+                    skip = True
+                    continue
+                return None, bytes(passed_through)
+            return pointers, bytes(passed_through)
+    finally:
+        if isinstance(reader, CobsFrameReader):
+            reader.validate_frame = prev_validator
 
 
 def decode_to_events(
@@ -443,35 +514,42 @@ def decode_to_events(
 
     issues = _Issues(report, issue_sink)
 
-    def advance(skip: bool) -> tuple[bytes, bool]:
-        """Move to the next frame and report problems with it."""
-        passed_through, status = reader.next_frame(skip_remaining=skip)
-        if isinstance(status, Issue):
-            # A bounded reader failed on the next frame. An unbounded reader
-            # reports that it cannot resynchronize after a broken frame, which
-            # is expected: the error that made us skip was already reported.
-            if reader.bounded:
-                issues.emit(status)
-            else:
-                trace(f"Frame reader: {status.describe()}")
-            return passed_through, False
-        if status and reader.bounded:
-            trace(f"COBS frame: {reader.buffer.hex(' ')}")
-        return passed_through, status
-
-    passed_through, ok = advance(False)
-    if len(passed_through) != 0:
-        yield passed_through
-    if not ok:
-        trace("End of stream reached")
-        issues.finish()
-        return
+    if isinstance(reader, CobsFrameReader) and reader.validate_frame is None:
+        reader.validate_frame = partial(
+            _validate_emtrace_frame, pointers=pointers, trace_info=trace_info
+        )
 
     event_index = 0
+    skip = False
     while True:
+        passed_through, status = reader.next_frame(skip_remaining=skip)
+        skip = False
+        if len(passed_through) != 0:
+            yield passed_through
+
+        if isinstance(status, Issue):
+            # A bounded reader can attempt to resynchronize on subsequent
+            # frames. An unbounded reader reports that it cannot resynchronize
+            # after a broken frame, which is expected: the error that made us
+            # skip was already reported.
+            if reader.bounded:
+                issues.emit(status)
+                continue
+            trace(f"Frame reader: {status.describe()}")
+            trace("End of stream reached")
+            issues.finish()
+            return
+
+        if not status:
+            trace("End of stream reached")
+            issues.finish()
+            return
+
+        if reader.bounded:
+            trace(f"COBS frame: {reader.buffer.hex(' ')}")
+
         event_index += 1
         where = f"event {event_index}"
-        skip = False
 
         try:
             section_offset = pointers.read(reader)
@@ -516,15 +594,8 @@ def decode_to_events(
                                 ),
                                 dedup_key=f"leftover:{record.record_start}",
                             )
+                            skip = True
                         yield (event_index, event, record)
-
-        passed_through, ok = advance(skip)
-        if len(passed_through) != 0:
-            yield passed_through
-        if not ok:
-            trace("End of stream reached")
-            issues.finish()
-            return
 
 
 def emtrace(
@@ -644,16 +715,14 @@ def emtrace(
         CobsFrameReader(read, encoding == 2) if encoding else RawFrameReader(read)
     )
 
-    pointers, passed_through, issue = _prepare_pointers(
-        reader, mgic, loaded, load_offset, section_address, trace
+    pointers, passed_through = _prepare_pointers(
+        reader, mgic, loaded, load_offset, section_address, trace, issues
     )
     if len(passed_through) != 0:
         _ = ostream(passed_through)
-    if issue is not None:
-        issues.emit(issue)
+    if pointers is None:
         issues.finish()
         return report
-    assert pointers is not None
 
     event_iterator = decode_to_events(
         reader, pointers, trace_info, report, issue_sink, trace
