@@ -181,32 +181,10 @@ publish_crates: (release_tag "rust_v" "rust/Cargo.toml" "emtrace Rust crate v{ve
 publish_pypi: (release_tag "parser_v" "parser/emtrace/_version.py" "emtrace parser v{version}" "--dist-dir" "parser/dist") (twine "upload" "dist/*")
 
 # Create the GitHub release publishing the C and C++ single-header files for the
-# version in c/VERSION (tag: c_v<version>).
+# version in c/VERSION (tag: c_v<version>), using the changelog in
+# c/build/changelog-v<version>.md.
 publish_headers *ARGS: check-headers
-    #!/bin/sh
-    set -eu
-    version="$(python scripts/pre_release.py --version-file c/VERSION \
-        --tag-prefix c_v --message 'emtrace C/C++ headers v{version}')"
-    tag="c_v$version"
-    name="emtrace-c-$version"
-
-    work="$(mktemp -d)"
-    trap 'rm -rf "$work"' EXIT
-    mkdir -p "$work/$name/include/emtrace"
-    cp c/include/c/include/emtrace/emtrace.h \
-       c/include/cxx/include/emtrace/emtrace.hpp \
-       "$work/$name/include/emtrace/"
-    (cd "$work" && tar czf "$name.tar.gz" "$name" && zip -qr "$name.zip" "$name")
-
-    gh release create "$tag" \
-        --verify-tag \
-        --title "emtrace C/C++ headers v$version" \
-        --generate-notes \
-        "$work/$name.tar.gz" \
-        "$work/$name.zip" \
-        c/include/c/include/emtrace/emtrace.h \
-        c/include/cxx/include/emtrace/emtrace.hpp \
-        "$@"
+    python scripts/publish_headers.py {{ARGS}}
 
 # Render the documentation in docs/ (currently only the trace format spec)
 # to html, and pdf

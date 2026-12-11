@@ -10,10 +10,14 @@
       "root": "parser"
     },
     {
-      "root": "tests"
+      "root": "tests",
+      "extraPaths": ["scripts"]
     },
     {
       "root": "c/header-generator"
+    },
+    {
+      "root": "scripts"
     }
   ],
   "reportPrivateUsage": false,

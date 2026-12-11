@@ -1,4 +1,5 @@
 import subprocess
+import textwrap
 from argparse import ArgumentParser
 from io import TextIOWrapper
 from pathlib import Path
@@ -160,6 +161,35 @@ C_HEADER_TEMPLATE_PATH = (Path(__file__).parent / "c/emtrace_template.h").resolv
 COMMON_HEADER_PATH = (Path(__file__).parent / "c/emtrace_common.h").resolve()
 CPP_HEADER_PATH = (Path(__file__).parent / "cxx/emtrace_header.hpp").resolve()
 ROOT = Path(__file__).parent.parent.parent.resolve()
+LICENSE_PATH = ROOT / "LICENSE"
+CLANG_FORMAT_PATH = (Path(__file__).parent.parent / ".clang-format").resolve()
+
+
+def load_license_header(license_path: Path = LICENSE_PATH) -> str:
+    """Build a C/C++ comment license header from the boilerplate in *license_path*."""
+    lines = license_path.read_text(encoding="utf-8").splitlines()
+    start_idx = next(
+        (
+            idx
+            for idx, line in enumerate(lines)
+            if line.lstrip().startswith("Copyright ")
+        ),
+        None,
+    )
+    if start_idx is None:
+        raise RuntimeError(f"{license_path}: could not find Copyright notice")
+
+    notice = textwrap.dedent("\n".join(lines[start_idx:])).strip()
+    if (
+        "Licensed under the Apache License, Version 2.0" not in notice
+        or "limitations under the License." not in notice
+    ):
+        raise RuntimeError(f"{license_path}: unexpected Apache 2.0 notice format")
+
+    comment_lines = ["// SPDX-License-Identifier: Apache-2.0"]
+    for line in notice.splitlines():
+        comment_lines.append(f"// {line}" if line else "//")
+    return "\n".join(comment_lines) + "\n\n"
 
 
 def write_common(
@@ -196,14 +226,19 @@ def write_common(
     _ = output.write("#endif // EMTRACE_COMMON\n")
 
 
-def write_cpp_header(output_path: Path, version: tuple[int, int, int]):
+def write_cpp_header(
+    output_path: Path, version: tuple[int, int, int], release: bool = False
+) -> None:
     with open(output_path, "w") as output:
-        relative_header_path = CPP_HEADER_PATH.relative_to(ROOT)
-        relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT)
-        relative_script_path = Path(__file__).resolve().relative_to(ROOT)
-        _ = output.write(
-            f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_header_path} and {relative_common_path} using this python script: {relative_script_path}\n"
-        )
+        if release:
+            _ = output.write(load_license_header())
+        else:
+            relative_header_path = CPP_HEADER_PATH.relative_to(ROOT)
+            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT)
+            relative_script_path = Path(__file__).resolve().relative_to(ROOT)
+            _ = output.write(
+                f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_header_path} and {relative_common_path} using this python script: {relative_script_path}\n"
+            )
         header_guard = "EMTRACE_EMTRACE_HPP"
         _ = output.write(f"#ifndef {header_guard}\n")
         _ = output.write(f"#define {header_guard}\n")
@@ -219,14 +254,22 @@ def write_cpp_header(output_path: Path, version: tuple[int, int, int]):
         _ = output.write(f"\n#endif // {header_guard}\n")
 
 
-def write_c_header(output_path: Path, version: tuple[int, int, int], max_args: int):
+def write_c_header(
+    output_path: Path,
+    version: tuple[int, int, int],
+    max_args: int,
+    release: bool = False,
+) -> None:
     with open(output_path, "w") as output:
-        relative_template_path = C_HEADER_TEMPLATE_PATH.relative_to(ROOT)
-        relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT)
-        relative_script_path = Path(__file__).resolve().relative_to(ROOT)
-        _ = output.write(
-            f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_template_path} and {relative_common_path} using this python script: {relative_script_path}\n// Script arguments were: max_args={max_args}\n"
-        )
+        if release:
+            _ = output.write(load_license_header())
+        else:
+            relative_template_path = C_HEADER_TEMPLATE_PATH.relative_to(ROOT)
+            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT)
+            relative_script_path = Path(__file__).resolve().relative_to(ROOT)
+            _ = output.write(
+                f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_template_path} and {relative_common_path} using this python script: {relative_script_path}\n// Script arguments were: max_args={max_args}\n"
+            )
         _ = output.write("#ifndef EMTRACE_EMTRACE_H\n")
         _ = output.write("#define EMTRACE_EMTRACE_H\n")
 
@@ -254,31 +297,40 @@ if __name__ == "__main__":
     )
     _ = parser.add_argument("--cpp", action="store_true")
     _ = parser.add_argument("--c-max-args", nargs="?", default=64, type=int)
+    _ = parser.add_argument(
+        "--release",
+        action="store_true",
+        help="emit copyright and license header instead of the auto-generated warning",
+    )
     args = parser.parse_args()
 
     if args.output is None:
         if args.cpp:
-            args.output = (
+            output_path = (
                 Path(__file__).parent.parent / "include/cxx/include/emtrace/emtrace.hpp"
             ).resolve()
         else:
-            args.output = (
+            output_path = (
                 Path(__file__).parent.parent / "include/c/include/emtrace/emtrace.h"
             ).resolve()
+    else:
+        output_path = Path(args.output)
 
     with open(Path(__file__).parent.parent / "VERSION") as version_file:
-        version = version_file.read()
+        version_parts = version_file.read().strip().split(".")
 
-    version = version.strip().split(".")
-    assert len(version) == 3
-    version = int(version[0]), int(version[1]), int(version[2])
+    assert len(version_parts) == 3
+    version = int(version_parts[0]), int(version_parts[1]), int(version_parts[2])
 
     max_args: int = args.c_max_args
-    output_path: Path = args.output
+    release: bool = args.release
     print(output_path)
     if args.cpp:
-        write_cpp_header(output_path, version)
+        write_cpp_header(output_path, version, release=release)
     else:
-        write_c_header(output_path, version, max_args)
+        write_c_header(output_path, version, max_args, release=release)
 
-    _ = subprocess.run(["clang-format", "-i", output_path])
+    _ = subprocess.run(
+        ["clang-format", f"--style=file:{CLANG_FORMAT_PATH}", "-i", str(output_path)],
+        check=True,
+    )
