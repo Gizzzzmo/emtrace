@@ -150,6 +150,17 @@ for build_dir in C_BUILD_DIRS:
 print(TEST_EXECUTABLES)
 
 
+def _parser_env() -> tuple[str, dict[str, str]]:
+    """Parser directory and a subprocess environment with both packages on PYTHONPATH."""
+    pytest_dir = Path(__file__).parent
+    parser_dir = pytest_dir.parent / "parser"
+    paths = [str(parser_dir / "emtrace"), str(parser_dir / "emtrace-core")]
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(paths + ([existing] if existing else []))
+    return str(parser_dir), env
+
+
 @pytest.mark.parametrize("executable_path_str", TEST_EXECUTABLES)
 def test_check_on_executable(executable_path_str: str):
     """
@@ -164,9 +175,7 @@ def test_check_on_executable(executable_path_str: str):
             f"Executable {executable_path_str} not found. Make sure it is built."
         )
 
-    parser_dir = str(pytest_dir.parent / "parser")
-    env = os.environ.copy()
-    env["PYTHONPATH"] = parser_dir + os.pathsep + env.get("PYTHONPATH", "")
+    _, env = _parser_env()
     try:
         result = subprocess.run(
             [sys.executable, "-m", "emtrace", "check", str(executable)],
@@ -215,9 +224,7 @@ def test_check_address_overflow(executable_path_str: str):
             f"Executable {executable_path_str} not found. Make sure it is built."
         )
 
-    parser_dir = str(pytest_dir.parent / "parser")
-    env = os.environ.copy()
-    env["PYTHONPATH"] = parser_dir + os.pathsep + env.get("PYTHONPATH", "")
+    _, env = _parser_env()
 
     result = subprocess.run(
         [sys.executable, "-m", "emtrace", "check", str(executable)],
@@ -251,10 +258,8 @@ def test_emtrace_json_roundtrip(executable_path_str: str):
             f"Executable {executable_path_str} not found. Make sure it is built."
         )
 
-    parser_dir = str(pytest_dir.parent / "parser")
+    parser_dir, env = _parser_env()
     emtrace_script = str(pytest_dir.parent / "parser/emtrace.py")
-    env = os.environ.copy()
-    env["PYTHONPATH"] = parser_dir + os.pathsep + env.get("PYTHONPATH", "")
 
     # Import lief via the parser's own import path so we reuse the same lief
     # that emtrace.py uses, without depending on pyelftools.
@@ -412,15 +417,6 @@ def test_emtrace_on_executable(executable_path_str: str):
     print(emtrace_process.stdout.decode())
     if emtrace_process.stderr:
         print(emtrace_process.stderr.decode(), file=sys.stderr)
-
-
-def _parser_env() -> tuple[str, dict[str, str]]:
-    """Parser directory and a subprocess environment with it on PYTHONPATH."""
-    pytest_dir = Path(__file__).parent
-    parser_dir = str(pytest_dir.parent / "parser")
-    env = os.environ.copy()
-    env["PYTHONPATH"] = parser_dir + os.pathsep + env.get("PYTHONPATH", "")
-    return parser_dir, env
 
 
 @pytest.mark.parametrize("executable_path_str", EDIT_TEST_EXECUTABLES)
@@ -731,10 +727,8 @@ def _check_custom_section(example_binary: Path, raw_path: str, tmpdir: str) -> N
     The binary has to host its single magic, and all its records in `CUSTOM_SECTION`.
     """
     pytest_dir = Path(__file__).parent
-    parser_dir = str(pytest_dir.parent / "parser")
+    _, env = _parser_env()
     emtrace_script = str(pytest_dir.parent / "parser/emtrace.py")
-    env = os.environ.copy()
-    env["PYTHONPATH"] = parser_dir + os.pathsep + env.get("PYTHONPATH", "")
 
     # The default section name finds no `.emtrace` section here - and still
     # succeeds: load_format_info degrades to scanning the whole file for the

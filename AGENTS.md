@@ -10,7 +10,8 @@
 - **CMake run tests**: `just ctest --preset <preset>`
 - **Rust run tests**: `just cargo test`
 - **End-to-end tests**: `just eetest`
-- **Python parser unit tests**: `just test_parser`
+- **Python parser unit tests**: `just test_parser` (or `just test_parser_core` /
+  `just test_parser_emtrace`)
 - **Python parser fuzz tests (long-running)**: `just fuzz`
 - **All tests**: `just test`
 - **Rust run binary**: `just cargo run --bin <binary>`
@@ -60,8 +61,14 @@
 - Use const generics for compile-time computations
 - Test modules with `#[cfg(test)]` and `#[test]` attributes
 
-### Python code
+### Python code (parser/)
 
+- Split into two packages under `parser/`:
+  - `parser/emtrace-core/` (`emtrace-core` / `import emtrace_core`): pure-Python
+    core library with zero third-party dependencies and no CLI; operates only on
+    `bytes`/`bytearray`/`memoryview`, stream callables, and dicts
+  - `parser/emtrace/` (`emtrace` / `import emtrace`): higher-level executable-
+    and section-aware library + binary editing (`lief`) + CLI wrapper
 - Use type annotations pervasively
 - use ruff for formatting
 
@@ -69,8 +76,8 @@
 
 - Keep `flake.nix` up-to-date with all necessary packages for development
 - Follow `alejandra.toml` for configuration for nix code style (2-space indent)
-- Keep `rust/Cargo.toml` and `pyproject.toml` up-to-date with relevant
-  dependencies
+- Keep `rust/Cargo.toml`, `parser/emtrace-core/pyproject.toml`, and
+  `parser/emtrace/pyproject.toml` up-to-date with relevant dependencies
 
 ### Documentation
 

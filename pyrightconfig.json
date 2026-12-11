@@ -7,11 +7,19 @@
   "reportImplicitStringConcatenation": false,
   "executionEnvironments": [
     {
-      "root": "parser"
+      "root": "parser/emtrace-core"
+    },
+    {
+      "root": "parser/emtrace",
+      "extraPaths": ["parser/emtrace-core"]
+    },
+    {
+      "root": "parser",
+      "extraPaths": ["parser/emtrace", "parser/emtrace-core"]
     },
     {
       "root": "tests",
-      "extraPaths": ["scripts"]
+      "extraPaths": ["scripts", "parser/emtrace", "parser/emtrace-core"]
     },
     {
       "root": "c/header-generator"

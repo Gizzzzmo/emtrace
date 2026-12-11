@@ -68,7 +68,7 @@ def _toml_lookup(data: object, key: str, path: Path) -> object:
     return current
 
 
-def check_dist(directory: Path, version: str) -> None:
+def check_dist(directory: Path, version: str, prefix: str = "emtrace") -> None:
     """Require *directory* to hold artifacts of *version*, and only those."""
     if not directory.is_dir():
         raise SystemExit(f"error: {directory}: no such directory")
@@ -78,11 +78,11 @@ def check_dist(directory: Path, version: str) -> None:
     foreign = [
         artifact.name
         for artifact in artifacts
-        if not artifact.name.startswith(f"emtrace-{version}")
+        if not artifact.name.startswith(f"{prefix}-{version}")
     ]
     if foreign:
         raise SystemExit(
-            f"error: {directory} holds artifacts that do not match v{version}: "
+            f"error: {directory} holds artifacts that do not match {prefix} v{version}: "
             + ", ".join(foreign)
         )
 
@@ -148,6 +148,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="directory whose artifacts must all match the version",
     )
+    _ = parser.add_argument(
+        "--dist-prefix",
+        default="emtrace",
+        help="expected filename prefix of artifacts in --dist-dir (default: emtrace)",
+    )
     return parser.parse_args()
 
 
@@ -158,7 +163,7 @@ def main() -> None:
     print(version, flush=True)
 
     if args.dist_dir is not None:
-        check_dist(args.dist_dir, version)
+        check_dist(args.dist_dir, version, prefix=args.dist_prefix)
 
     tag_prefix: str = args.tag_prefix or ""
     tag: str = args.tag if args.tag is not None else tag_prefix + version

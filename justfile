@@ -37,11 +37,19 @@ check-headers:
 
 alias checkh := check-headers
 
-hatch_build:
-    cd parser && hatchling build
+hatch_build_core:
+    cd parser/emtrace-core && hatchling build
+
+hatch_build_emtrace:
+    cd parser/emtrace && hatchling build
+
+hatch_build: hatch_build_core hatch_build_emtrace
 
 twine *ARGS:
-    cd parser && python -m twine {{ARGS}}
+    cd parser/emtrace && python -m twine {{ARGS}}
+
+twine_core *ARGS:
+    cd parser/emtrace-core && python -m twine {{ARGS}}
 
 alias run := emtrace
 
@@ -59,13 +67,19 @@ basedpyright *ARGS:
 pytest *ARGS:
     pytest {{ARGS}}
 
-test_parser *ARGS:
-    cd parser && pytest {{ARGS}}
+test_parser_core *ARGS:
+    cd parser/emtrace-core && pytest {{ARGS}}
+
+test_parser_emtrace *ARGS:
+    cd parser/emtrace && pytest {{ARGS}}
+
+test_parser *ARGS: (test_parser_core ARGS) (test_parser_emtrace ARGS)
 
 # Run the parser's property-based fuzz tests with many more examples than in
-# the regular test run (Hypothesis profile "fuzz", see parser/tests/conftest.py).
+# the regular test run (Hypothesis profile "fuzz", see parser/emtrace-core/tests/conftest.py).
 fuzz *ARGS:
-    cd parser && HYPOTHESIS_PROFILE=fuzz pytest -n auto tests/test_fuzz.py {{ARGS}}
+    cd parser/emtrace-core && HYPOTHESIS_PROFILE=fuzz pytest -n auto tests/test_fuzz.py {{ARGS}}
+    cd parser/emtrace && HYPOTHESIS_PROFILE=fuzz pytest -n auto tests/test_fuzz_real_sections.py {{ARGS}}
 
 eetest *ARGS: (pytest "-rs" "-n" "auto" ARGS)
 
@@ -85,7 +99,6 @@ interop:
     just cb
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
-    export PYTHONPATH=parser
     echo "== demo 1: Rust executable hosts the magic, C static library is the guest =="
     rust/target/debug/examples/interop_rust_host > "$work/host.bin"
     python3 parser/emtrace.py export rust/target/debug/examples/interop_rust_host --output "$work/host.json" > /dev/null
@@ -177,8 +190,11 @@ release_tag TAG_PREFIX VERSION_FILE MESSAGE *ARGS:
 # Publish the Rust crate to crates.io, tagged rust_v<version>
 publish_crates: (release_tag "rust_v" "rust/Cargo.toml" "emtrace Rust crate v{version}") (cargo "publish")
 
-# Publish the parser to PyPI, tagged parser_v<version>
-publish_pypi: (release_tag "parser_v" "parser/emtrace/_version.py" "emtrace parser v{version}" "--dist-dir" "parser/dist") (twine "upload" "dist/*")
+# Publish emtrace-core to PyPI, tagged core_v<version>
+publish_pypi_core: (release_tag "core_v" "parser/emtrace-core/emtrace_core/_version.py" "emtrace-core v{version}" "--dist-dir" "parser/emtrace-core/dist" "--dist-prefix" "emtrace_core") (twine_core "upload" "dist/*")
+
+# Publish the parser (emtrace) to PyPI, tagged parser_v<version>
+publish_pypi: (release_tag "parser_v" "parser/emtrace/emtrace/_version.py" "emtrace parser v{version}" "--dist-dir" "parser/emtrace/dist" "--dist-prefix" "emtrace") (twine "upload" "dist/*")
 
 # Create the GitHub release publishing the C and C++ single-header files for the
 # version in c/VERSION (tag: c_v<version>), using the changelog in

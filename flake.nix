@@ -66,8 +66,20 @@
           python314Packages.pytest-xdist
         ];
       in let
-        parserMeta = fromTOML (builtins.readFile ./parser/pyproject.toml);
+        readPyVersion = file:
+          builtins.head (
+            builtins.match ".*__version__ = \"([^\"]+)\".*" (builtins.readFile file)
+          );
+        parserCoreMeta = fromTOML (builtins.readFile ./parser/emtrace-core/pyproject.toml);
+        parserMeta = fromTOML (builtins.readFile ./parser/emtrace/pyproject.toml);
         rustMeta = fromTOML (builtins.readFile ./rust/Cargo.toml);
+        parserCorePkg = pkgs.python314Packages.buildPythonPackage {
+          pname = parserCoreMeta.project.name;
+          version = readPyVersion ./parser/emtrace-core/emtrace_core/_version.py;
+          src = ./parser/emtrace-core;
+          pyproject = true;
+          nativeBuildInputs = parser-nativeBuildInputs;
+        };
       in
         with pkgs; {
           devShells.default = mkShell {
@@ -83,13 +95,15 @@
             '';
           };
 
+          packages.parser-core = parserCorePkg;
+
           packages.parser = pkgs.python314Packages.buildPythonPackage {
             pname = parserMeta.project.name;
-            version = parserMeta.project.version;
-            src = ./parser;
+            version = readPyVersion ./parser/emtrace/emtrace/_version.py;
+            src = ./parser/emtrace;
             pyproject = true;
             nativeBuildInputs = parser-nativeBuildInputs;
-            propagatedBuildInputs = parser-propagatedbuildInputs;
+            propagatedBuildInputs = [parserCorePkg] ++ parser-propagatedbuildInputs;
           };
 
           packages.rust = pkgs.rustPlatform.buildRustPackage {
