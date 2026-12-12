@@ -2,6 +2,7 @@
 /.current_preset
 /.current_profile*
 !/CMakeProfilesSample.json
+!/CMakeProfilesSampleWindows.json
 !/common.json
 !/ci*.json
 !/nix*.json
