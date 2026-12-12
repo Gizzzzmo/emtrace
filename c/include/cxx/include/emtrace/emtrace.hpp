@@ -1478,6 +1478,7 @@ auto serialize_varint(S& sink_impl, emt_size_t len) -> std::optional<typename S:
         bytes[i] |= 0x80;
     }
     assert(false);
+    return std::nullopt;
 }
 
 /// Emits `val` the way a value of type `T` appears in the runtime stream: length-prefixed types

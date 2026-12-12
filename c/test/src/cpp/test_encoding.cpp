@@ -81,7 +81,7 @@ CXX_TEST(change_ptr_exposes_its_dimensions) {
 
 CXX_TEST(default_vector_and_ostream_sinks_agree_on_the_pointer) {
     Bytes vector;
-    serialize_pointer(vector, 0x123456700U);
+    serialize_pointer(vector, static_cast<std::uintptr_t>(0x123456700U));
 
     std::ostringstream stream;
     std::ostream& stream_ref = stream;
