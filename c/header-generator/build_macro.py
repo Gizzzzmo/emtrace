@@ -233,9 +233,9 @@ def write_cpp_header(
         if release:
             _ = output.write(load_license_header())
         else:
-            relative_header_path = CPP_HEADER_PATH.relative_to(ROOT)
-            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT)
-            relative_script_path = Path(__file__).resolve().relative_to(ROOT)
+            relative_header_path = CPP_HEADER_PATH.relative_to(ROOT).as_posix()
+            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT).as_posix()
+            relative_script_path = Path(__file__).resolve().relative_to(ROOT).as_posix()
             _ = output.write(
                 f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_header_path} and {relative_common_path} using this python script: {relative_script_path}\n"
             )
@@ -264,9 +264,9 @@ def write_c_header(
         if release:
             _ = output.write(load_license_header())
         else:
-            relative_template_path = C_HEADER_TEMPLATE_PATH.relative_to(ROOT)
-            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT)
-            relative_script_path = Path(__file__).resolve().relative_to(ROOT)
+            relative_template_path = C_HEADER_TEMPLATE_PATH.relative_to(ROOT).as_posix()
+            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT).as_posix()
+            relative_script_path = Path(__file__).resolve().relative_to(ROOT).as_posix()
             _ = output.write(
                 f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_template_path} and {relative_common_path} using this python script: {relative_script_path}\n// Script arguments were: max_args={max_args}\n"
             )

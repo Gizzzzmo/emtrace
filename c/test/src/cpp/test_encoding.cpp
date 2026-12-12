@@ -56,9 +56,12 @@ CXX_TEST(change_ptr_selects_width_and_shift) {
         CXX_CHECK_EQ(sink.inner, (Bytes{0x45, 0x23, 0x01}));
     }
     {
+        // The value has to fit the platform's pointer width: on 32-bit targets only the low half
+        // of the address is representable, and only that half is serialized.
+        constexpr auto wide_address = static_cast<emt_ptr_t>(0x0102030405060708ULL);
         emt::ChangePtr<sizeof(emt_ptr_t), 0, Bytes, EMT_PTR_ENCODING_ABSOLUTE> sink{};
-        serialize_pointer(sink, 0x0102030405060708ULL);
-        CXX_CHECK_EQ(sink.inner, bytes_of(emt_ptr_t{0x0102030405060708ULL}));
+        serialize_pointer(sink, wide_address);
+        CXX_CHECK_EQ(sink.inner, bytes_of(emt_ptr_t{wide_address}));
     }
 }
 

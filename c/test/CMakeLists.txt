@@ -34,6 +34,11 @@ if(EMTRACE_ENABLE_CXX)
     )
     target_link_libraries(cxx_tests PRIVATE emtrace::emtrace)
     target_include_directories(cxx_tests PRIVATE src/cpp/include)
+    # One test aligns a record to 8192 bytes. PE images are limited to the linker's /ALIGN value
+    # (4096 by default), so it has to be raised for the test binary.
+    if(MSVC)
+        target_link_options(cxx_tests PRIVATE "/ALIGN:8192")
+    endif()
 
     add_test(NAME cxx_tests COMMAND cxx_tests)
 endif()

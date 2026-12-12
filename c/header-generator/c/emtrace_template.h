@@ -661,9 +661,11 @@ static inline void emt_serialize_varint(
 #define EMT_FILE_COBS_PASSTHROUGH(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)           \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
-    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
-    static const emt_size_t emt_ptr_encoding = ptr_encoding;                                       \
-    static const emt_size_t emt_alignment_power = alignment_power;                                 \
+    enum {                                                                                         \
+        emt_ptr_len_ = (emt_ptr_len),                                                              \
+        emt_ptr_encoding = (ptr_encoding),                                                         \
+        emt_alignment_power = (alignment_power)                                                    \
+    };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
@@ -679,9 +681,11 @@ static inline void emt_serialize_varint(
 )                                                                                                  \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
-    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
-    static const emt_size_t emt_ptr_encoding = ptr_encoding;                                       \
-    static const emt_size_t emt_alignment_power = alignment_power;                                 \
+    enum {                                                                                         \
+        emt_ptr_len_ = (emt_ptr_len),                                                              \
+        emt_ptr_encoding = (ptr_encoding),                                                         \
+        emt_alignment_power = (alignment_power)                                                    \
+    };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
@@ -714,9 +718,11 @@ static inline void emt_serialize_varint(
 #define EMT_FILE_COBS(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                       \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
-    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
-    static const emt_size_t emt_ptr_encoding = ptr_encoding;                                       \
-    static const emt_size_t emt_alignment_power = alignment_power;                                 \
+    enum {                                                                                         \
+        emt_ptr_len_ = (emt_ptr_len),                                                              \
+        emt_ptr_encoding = (ptr_encoding),                                                         \
+        emt_alignment_power = (alignment_power)                                                    \
+    };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
@@ -731,9 +737,11 @@ static inline void emt_serialize_varint(
 )                                                                                                  \
     static emt_cobs_state_t emt_cobs_state;                                                        \
     static int emt_record_in_flight;                                                               \
-    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
-    static const emt_size_t emt_ptr_encoding = ptr_encoding;                                       \
-    static const emt_size_t emt_alignment_power = alignment_power;                                 \
+    enum {                                                                                         \
+        emt_ptr_len_ = emt_ptr_len,                                                                \
+        emt_ptr_encoding = ptr_encoding,                                                           \
+        emt_alignment_power = alignment_power                                                      \
+    };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
@@ -764,9 +772,11 @@ static inline void emt_serialize_varint(
 
 #define EMT_FILE(attrs, emt_ptr_len, alignment_power, ptr_encoding, fp)                            \
     static int emt_record_in_flight;                                                               \
-    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
-    static const emt_size_t emt_ptr_encoding = ptr_encoding;                                       \
-    static const emt_size_t emt_alignment_power = alignment_power;                                 \
+    enum {                                                                                         \
+        emt_ptr_len_ = (emt_ptr_len),                                                              \
+        emt_ptr_encoding = (ptr_encoding),                                                         \
+        emt_alignment_power = (alignment_power)                                                    \
+    };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) info;                                                                               \
         (void) total_size;                                                                         \
@@ -781,9 +791,11 @@ static inline void emt_serialize_varint(
     attrs, meta_attrs, emt_ptr_len, alignment_power, ptr_encoding, fp, formatter, fmt, a0, ...     \
 )                                                                                                  \
     static int emt_record_in_flight;                                                               \
-    static const emt_size_t emt_ptr_len_ = emt_ptr_len;                                            \
-    static const emt_size_t emt_ptr_encoding = ptr_encoding;                                       \
-    static const emt_size_t emt_alignment_power = alignment_power;                                 \
+    enum {                                                                                         \
+        emt_ptr_len_ = (emt_ptr_len),                                                              \
+        emt_ptr_encoding = (ptr_encoding),                                                         \
+        emt_alignment_power = (alignment_power)                                                    \
+    };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) info;                                                                               \
         (void) total_size;                                                                         \

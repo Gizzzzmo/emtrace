@@ -17,7 +17,23 @@ EXPECT_OUTPUT(
 );
 
 using Capture = std::vector<unsigned char>;
+
+// The sink passed by value is stored in a global variable. It has to be constant initializable,
+// which is the case for an empty std::vector - except with MSVC's debug CRT, whose debug iterator
+// proxies allocate during constant evaluation. There the factory form is used instead.
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+namespace {
+
+auto capture_instance() -> Capture& {
+    static Capture instance;
+    return instance;
+}
+
+} // namespace
+MTRACE_MAGIC(capture_instance);
+#else
 MTRACE_MAGIC(Capture{});
+#endif
 
 auto main() -> int {
 #ifdef _WIN32
@@ -27,7 +43,11 @@ auto main() -> int {
     MTRACELN("collected {}", 1);
     MTRACELN("collected {}", 2);
 
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    const Capture& capture = capture_instance();
+#else
     const Capture& capture = emt::GlobalSink<Capture>::inner_sink;
+#endif
     std::cout.write(
         reinterpret_cast<const char*>(capture.data()), static_cast<std::streamsize>(capture.size())
     );

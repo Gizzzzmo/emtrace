@@ -3,6 +3,10 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TEST_EXPECTED_SECTION __attribute__((section(".emt_exp"), used))
+#elif defined(_MSC_VER)
+// MSVC refuses __declspec(allocate) for a section that hasn't been declared beforehand.
+#pragma section(".emt_exp", read)
+#define TEST_EXPECTED_SECTION __declspec(allocate(".emt_exp"))
 #else
 #define TEST_EXPECTED_SECTION
 #endif

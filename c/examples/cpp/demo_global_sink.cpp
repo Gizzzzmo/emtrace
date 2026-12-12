@@ -15,13 +15,32 @@ using Buffer = std::vector<unsigned char>;
 
 // Defines the MGIC record, which tells the parser how to read the stream, and stores the sink in
 // a global variable. The sink has to be constant initializable, which is the case for an empty
-// std::vector.
+// std::vector. The exception is MSVC's debug CRT: its debug iterator proxies allocate during
+// constant evaluation, so there a factory is used instead (see demo_global_sink_factory.cpp).
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+namespace {
+
+auto collected_buffer() -> Buffer& {
+    static Buffer buffer;
+    return buffer;
+}
+
+} // namespace
+MTRACE_MAGIC(collected_buffer);
+#else
 MTRACE_MAGIC(Buffer{});
+#endif
 
 namespace {
 
 // The global sink can be reached via the sink's type.
-auto collected() -> const Buffer& { return emt::GlobalSink<Buffer>::inner_sink; }
+auto collected() -> const Buffer& {
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    return collected_buffer();
+#else
+    return emt::GlobalSink<Buffer>::inner_sink;
+#endif
+}
 
 } // namespace
 

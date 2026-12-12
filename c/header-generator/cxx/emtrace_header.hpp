@@ -31,8 +31,18 @@ namespace emt {
 template <typename Error>
 struct TraceException : std::exception {
     Error e;
+    // The forwarding constructor must not capture TraceException itself: with some standard
+    // libraries (e.g. MSVC's) the implicit move constructor is deleted, and the unconstrained
+    // template would then win over the copy constructor when throwing.
     template <typename... Args>
+        requires((!std::same_as<std::remove_cvref_t<Args>, TraceException> && ...))
     explicit TraceException(Args&&... args) : e{std::forward<Args>(args)...} {}
+
+    TraceException(const TraceException&) = default;
+    TraceException(TraceException&&) = default;
+    auto operator=(const TraceException&) -> TraceException& = default;
+    auto operator=(TraceException&&) -> TraceException& = default;
+    ~TraceException() override = default;
 
     [[nodiscard]] auto what() const noexcept -> const char* override {
         if constexpr (requires(Error e) {
@@ -228,6 +238,32 @@ template <typename S>
 constexpr auto sink_has_packet_header() -> bool {
     return sink_impl_has_packet_header<Sink<S>>();
 }
+
+/// Stand-in for the PHDR record when the configured sink has no packet header. It deliberately
+/// looks nothing like a record so that it is ignored by the parser.
+struct NoPhdrRecord {
+    unsigned char padding = 0;
+};
+
+/// Creates the PHDR record for a global sink, or the placeholder above.
+///
+/// The record has to be defined at namespace scope: MSVC silently drops function-local statics that
+/// are placed in a custom section with `__declspec(allocate)`.
+template <
+    typename SinkImpl,
+    StringLiteral file,
+    emt_size_t line,
+    bool = sink_impl_has_packet_header<SinkImpl>()>
+struct PhdrRecord {
+    static constexpr auto make() -> decltype(SinkImpl::template make_header_record<file>(line)) {
+        return SinkImpl::template make_header_record<file>(line);
+    }
+};
+
+template <typename SinkImpl, StringLiteral file, emt_size_t line>
+struct PhdrRecord<SinkImpl, file, line, false> {
+    static constexpr auto make() -> NoPhdrRecord { return {}; }
+};
 
 template <typename SI>
 auto out_pointer_absolute(
@@ -2503,15 +2539,15 @@ inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
     template <>                                                                                                            \
     [[maybe_unused]] std::array<unsigned char, sizeof(::emt::impl::SinkImplType)>                                          \
         EMT_THREAD_LOCAL ::emt::impl::GlobalSinkType::sink_impl_slot{};                                                    \
+    namespace emt::impl {                                                                                                  \
+    using PhdrRecordHolder = ::emt::internal::PhdrRecord<SinkImplType, __FILE__, __LINE__>;                                \
+    meta_attrs static auto emt_phdr_record = PhdrRecordHolder::make();                                                     \
+    };                                                                                                                     \
                                                                                                                            \
     auto emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) -> void {                             \
-        []<typename Impl>() -> void {                                                                                      \
-            if constexpr (::emt::internal::sink_impl_has_packet_header<Impl>()) {                                          \
-                meta_attrs static constexpr auto phdr_info =                                                               \
-                    Impl::template make_header_record<__FILE__>(__LINE__);                                                 \
-                (void) &phdr_info;                                                                                         \
-            }                                                                                                              \
-        }.template operator()<::emt::impl::SinkImplType>();                                                                \
+        if constexpr (::emt::internal::sink_impl_has_packet_header<::emt::impl::SinkImplType>()) {                         \
+            (void) &::emt::impl::emt_phdr_record;                                                                          \
+        }                                                                                                                  \
         ::emt::impl::GlobalSinkType::begin(info, total_size, extra_arg);                                                   \
     }                                                                                                                      \
                                                                                                                            \

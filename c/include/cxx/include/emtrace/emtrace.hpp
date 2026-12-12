@@ -232,13 +232,19 @@ void emt_default_serialize_pointer(
     void* extra_arg
 );
 void emt_default_finish(const void* info, emt_size_t total_size, void* extra_arg);
-extern const emt_magic_t g_emt_default_magic;
 
 #ifndef EMT_DEFAULT_ALIGNMENT_POWER
 #define EMT_DEFAULT_ALIGNMENT_POWER 8
+#define EMT_DEFAULT_ALIGNMENT 256
+#else
+#ifndef EMT_DEFAULT_ALIGNMENT
+#error "custom EMT_DEFAULT_ALIGNMENT_POWER set without accompanying EMT_DEFAULT_ALIGNMENT"
+EMT_STATIC_ASSERT(
+    (1 << EMT_DEFAULT_ALIGNMENT_POWER) == EMT_DEFAULT_ALIGNMENT,
+    "EMT_DEFAULT_ALIGNMENT must be 2^EMT_DEFAULT_ALIGNMENT_POWER"
+);
 #endif
-
-#define EMT_DEFAULT_ALIGNMENT (1 << (EMT_DEFAULT_ALIGNMENT_POWER))
+#endif // not EMT_DEFAULT_ALIGNMENT_POWER
 
 #ifndef EMT_DEFAULT_ALIGN_ATTRIBUTE
 
@@ -247,19 +253,32 @@ extern const emt_magic_t g_emt_default_magic;
 #define EMT_DEFAULT_ALIGN_ATTRIBUTE alignas(EMT_DEFAULT_ALIGNMENT)
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define EMT_DEFAULT_ALIGN_ATTRIBUTE _Alignas(EMT_DEFAULT_ALIGNMENT)
+#elif defined(_MSC_VER)
+#define EMT_DEFAULT_ALIGN_ATTRIBUTE __declspec(align(EMT_DEFAULT_ALIGNMENT))
 #elif defined(__GNUC__) || defined(__clang__)
 #define EMT_DEFAULT_ALIGN_ATTRIBUTE __attribute__((aligned(EMT_DEFAULT_ALIGNMENT)))
 #endif
 
 #endif // not EMT_DEFAULT_ALIGN_ATTRIBUTE
 
+// The alignment of the magic record is the configured sink's alignment, which in C++ can differ
+// from EMT_DEFAULT_ALIGNMENT, so C++ cannot repeat it here. In C the alignment is always
+// EMT_DEFAULT_ALIGNMENT, and it has to be on this first declaration: MSVC ignores an alignment
+// specifier on a later definition when a prior declaration didn't have one, which would place the
+// record at an offset that isn't a multiple of EMT_DEFAULT_ALIGNMENT.
+#ifdef __cplusplus
+extern const emt_magic_t g_emt_default_magic;
+#else
+EMT_DEFAULT_ALIGN_ATTRIBUTE extern const emt_magic_t g_emt_default_magic;
+#endif
+
 #ifndef EMT_DEFAULT_SEC_ATTR
 
 #if defined(__GNUC__) || defined(__clang__)
 #define EMT_DEFAULT_SEC_ATTR __attribute__((used, section(".emtrace"))) const
 #elif defined(_MSC_VER)
-#define EMT_DEFAULT_SEC_ATTR                                                                       \
-    __declspec(align(EMT_DEMT_DEFAULT_ALIGNMENT)) __declspec(allocate(".emtrace")) const
+#pragma section(".emtrace", read)
+#define EMT_DEFAULT_SEC_ATTR __declspec(allocate(".emtrace")) const
 #endif
 
 #endif // not EMT_DEFAULT_SEC_ATTR
@@ -282,6 +301,7 @@ extern const emt_magic_t g_emt_default_magic;
 #define EMT_DEFAULT_META_SEC_ATTR __attribute__((used, section(".emtmeta"))) const
 #endif
 #elif defined(_MSC_VER)
+#pragma section(".emtmeta", read)
 #define EMT_DEFAULT_META_SEC_ATTR __declspec(allocate(".emtmeta")) const
 #endif
 
@@ -373,8 +393,18 @@ namespace emt {
 template <typename Error>
 struct TraceException : std::exception {
     Error e;
+    // The forwarding constructor must not capture TraceException itself: with some standard
+    // libraries (e.g. MSVC's) the implicit move constructor is deleted, and the unconstrained
+    // template would then win over the copy constructor when throwing.
     template <typename... Args>
+        requires((!std::same_as<std::remove_cvref_t<Args>, TraceException> && ...))
     explicit TraceException(Args&&... args) : e{std::forward<Args>(args)...} {}
+
+    TraceException(const TraceException&) = default;
+    TraceException(TraceException&&) = default;
+    auto operator=(const TraceException&) -> TraceException& = default;
+    auto operator=(TraceException&&) -> TraceException& = default;
+    ~TraceException() override = default;
 
     [[nodiscard]] auto what() const noexcept -> const char* override {
         if constexpr (requires(Error e) {
@@ -570,6 +600,32 @@ template <typename S>
 constexpr auto sink_has_packet_header() -> bool {
     return sink_impl_has_packet_header<Sink<S>>();
 }
+
+/// Stand-in for the PHDR record when the configured sink has no packet header. It deliberately
+/// looks nothing like a record so that it is ignored by the parser.
+struct NoPhdrRecord {
+    unsigned char padding = 0;
+};
+
+/// Creates the PHDR record for a global sink, or the placeholder above.
+///
+/// The record has to be defined at namespace scope: MSVC silently drops function-local statics that
+/// are placed in a custom section with `__declspec(allocate)`.
+template <
+    typename SinkImpl,
+    StringLiteral file,
+    emt_size_t line,
+    bool = sink_impl_has_packet_header<SinkImpl>()>
+struct PhdrRecord {
+    static constexpr auto make() -> decltype(SinkImpl::template make_header_record<file>(line)) {
+        return SinkImpl::template make_header_record<file>(line);
+    }
+};
+
+template <typename SinkImpl, StringLiteral file, emt_size_t line>
+struct PhdrRecord<SinkImpl, file, line, false> {
+    static constexpr auto make() -> NoPhdrRecord { return {}; }
+};
 
 template <typename SI>
 auto out_pointer_absolute(
@@ -2845,15 +2901,15 @@ inline void init_stdout_win() { _setmode(_fileno(stdout), _O_BINARY); }
     template <>                                                                                                            \
     [[maybe_unused]] std::array<unsigned char, sizeof(::emt::impl::SinkImplType)>                                          \
         EMT_THREAD_LOCAL ::emt::impl::GlobalSinkType::sink_impl_slot{};                                                    \
+    namespace emt::impl {                                                                                                  \
+    using PhdrRecordHolder = ::emt::internal::PhdrRecord<SinkImplType, __FILE__, __LINE__>;                                \
+    meta_attrs static auto emt_phdr_record = PhdrRecordHolder::make();                                                     \
+    };                                                                                                                     \
                                                                                                                            \
     auto emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) -> void {                             \
-        []<typename Impl>() -> void {                                                                                      \
-            if constexpr (::emt::internal::sink_impl_has_packet_header<Impl>()) {                                          \
-                meta_attrs static constexpr auto phdr_info =                                                               \
-                    Impl::template make_header_record<__FILE__>(__LINE__);                                                 \
-                (void) &phdr_info;                                                                                         \
-            }                                                                                                              \
-        }.template operator()<::emt::impl::SinkImplType>();                                                                \
+        if constexpr (::emt::internal::sink_impl_has_packet_header<::emt::impl::SinkImplType>()) {                         \
+            (void) &::emt::impl::emt_phdr_record;                                                                          \
+        }                                                                                                                  \
         ::emt::impl::GlobalSinkType::begin(info, total_size, extra_arg);                                                   \
     }                                                                                                                      \
                                                                                                                            \

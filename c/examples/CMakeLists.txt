@@ -131,7 +131,17 @@ if(EMTRACE_ENABLE_TESTS)
         )
         # 128 bit integers are a compiler extension
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            list(APPEND eetests test_int128)
+            include(CheckCXXSourceCompiles)
+            check_cxx_source_compiles(
+                "#ifndef __SIZEOF_INT128__
+#error no 128 bit integers
+#endif
+int main() { return 0; }"
+                EMTRACE_HAS_INT128
+            )
+            if(EMTRACE_HAS_INT128)
+                list(APPEND eetests test_int128)
+            endif()
         endif()
         foreach(testname ${eetests})
             add_executable(${testname}_cpp cpp/${testname}.cpp)
