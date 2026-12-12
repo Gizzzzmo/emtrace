@@ -93,10 +93,6 @@ def test_inspect_raw_bytes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert "note:             input is neither an archive" in out
 
 
-def test_run_check_available() -> None:
-    assert run_cmd.cmd_run(SimpleNamespace(check_available=True)) == 0
-
-
 def test_run_parser_accepts_pointer_address_options() -> None:
     args = build_parser().parse_args(
         [

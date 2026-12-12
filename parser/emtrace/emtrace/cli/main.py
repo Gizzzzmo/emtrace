@@ -13,7 +13,7 @@ One entry point with subcommands:
 from __future__ import annotations
 
 import sys
-from argparse import ArgumentParser, _SubParsersAction
+from argparse import ArgumentParser, _SubParsersAction, RawTextHelpFormatter
 
 from emtrace_core.section.records import DEFAULT_META_SECTION
 
@@ -133,33 +133,62 @@ def build_parser() -> ArgumentParser:
     run_parser = subs.add_parser(
         "run",
         help="Process the trace output of a binary.",
+        formatter_class=RawTextHelpFormatter,
         description=(
             "Process the trace output of a binary and print the formatted traces. "
             "Everything after '--' is passed as arguments to the traced binary."
         ),
     )
     _ = run_parser.add_argument(
-        "trace_info",
-        help="Path to either an executable, an emtrace json file, or a raw binary that contains the .emtrace section bytes of the program whose output to process.",
+        "trace_info_file",
+        help=(
+            "Path to either an executable, an emtrace json file (produced with `emtrace export`),\n"
+            "or a raw binary (containing .emtrace section bytes)."
+        ),
     )
     _ = run_parser.add_argument(
         "--format",
         nargs="?",
         default="auto",
         choices=["auto", "exe", "elf", "pe", "macho", "json", "binary"],
-        help="Format that the main trace is in. By default (or when explicitly set to 'auto') try to auto-detect, which means first try to parse it as an executable file (meaning either ELF, PE, or MachO based on the magic bytes). If that is unsuccessful then try to parse it as json (with schema validation). If none of that worked the file is interpreted as raw binary.",
+        help=(
+            "Format that the main trace is in.\n"
+            "By default (or when explicitly set to 'auto') try to auto-detect,\n"
+            "which means first try to parse it as an executable file\n"
+            "(meaning either ELF, PE, or MachO).\n"
+            "If unsuccessful, tries to parse it as json.\n"
+            "If none of that worked the file is interpreted as raw binary.\n"
+        ),
     )
     _ = run_parser.add_argument(
         "--input",
         "-i",
         nargs="?",
         default="run",
-        help="Where to get the bytes from that the traced binary produced. If not supplied it executes the provided binary file, and processes its output. This can also be made explicit by setting it to 'run'. If set to 'stdin' it reads from stdin. Otherwise, if the argument looks like an IP address and port, it is interpreted as such, and an attempt is made to open a tcp connection to that socket and read the input from there. In all other cases it defaults to interpreting the argument as a file path from which the data will be read. To read from a file named 'run' or 'stdin' or one that looks like an IP address you can specify files with a prefix file://path/to/file. Tcp-, and also unix-, sockets can also be forced with either tcp://<ip>:<port> or unix://path/to/unix/socket",
+        help=(
+            "Where to get binary's trace output from.\n"
+            "If not supplied execute the provided binary file,\n"
+            "and reads its stdout.\n\n"
+            "This can also be made explicit by setting it to 'run'. Otherwise:\n"
+            "  - If set to 'stdin' read from stdin.\n"
+            "  - If it's an IP address attempt to open a tcp connection to \n"
+            "    that socket and read the input from there.\n"
+            "  - In all other cases default to interpreting the argument as a file path\n"
+            "    from which the data will be read.\n\n"
+            "To read from a file named 'run' or 'stdin' or one that looks like an IP address\n"
+            "you can specify files with a prefix file://path/to/file.\n"
+            "Tcp-, and also unix-, sockets can also be forced with either tcp://<ip>:<port>\n"
+            "or unix://path/to/unix/socket"
+        ),
     )
     _ = run_parser.add_argument(
         "--search-in-path",
         action="store_true",
-        help="First check if there is a program in the PATH with the supplied name, and if there is, resolve its location and use that file to get the emtrace trace data (and also run that file if -i is set to run).",
+        help=(
+            "First check if there is a program in the PATH with the `trace_info_file`,\n"
+            "and if there is, resolve its location and use that file to get\n"
+            "the emtrace trace data (and also run that file if -i is set to run)."
+        ),
     )
     _ = run_parser.add_argument(
         "--dump-input",
@@ -167,7 +196,10 @@ def build_parser() -> ArgumentParser:
         default=dump_file(None),
         const="emtrace_input.bin",
         type=dump_file,
-        help="Separately dump the bytes being processed to the given file (by default to emtrace_input.bin).",
+        help=(
+            "Separately dump the bytes being processed to the given file\n"
+            "(by default to emtrace_input.bin)."
+        ),
     )
     _ = run_parser.add_argument(
         "--section-name",
@@ -181,7 +213,7 @@ def build_parser() -> ArgumentParser:
         default=DEFAULT_META_SECTION,
         metavar="NAME",
         help=(
-            "Specify which section to read global emtrace metadata from when present "
+            "Specify which section to read global emtrace metadata from when present\n"
             f"(default: {DEFAULT_META_SECTION})."
         ),
     )
@@ -190,7 +222,7 @@ def build_parser() -> ArgumentParser:
         default=None,
         metavar="FILE",
         help=(
-            "Raw binary file containing the .emtmeta section bytes "
+            "Raw binary file containing the .emtmeta section bytes\n"
             "(for use with raw binary inputs)."
         ),
     )
@@ -199,10 +231,10 @@ def build_parser() -> ArgumentParser:
         default="line",
         choices=["line", "always", "never"],
         help=(
-            "When to prepend the formatted packet header (if configured): "
-            "'line' (default) only when starting on a fresh line, "
-            "'always' on every packet (even mid-line), or "
-            "'never' to suppress packet headers."
+            "When to prepend the formatted packet header (if configured):\n"
+            "  - 'line' (default) only when starting on a fresh line\n"
+            "  - 'always' on every packet (even mid-line)\n"
+            "  - 'never' to suppress packet headers\n"
         ),
     )
     _ = run_parser.add_argument(
@@ -211,9 +243,10 @@ def build_parser() -> ArgumentParser:
         default=None,
         metavar="N",
         help=(
-            "Runtime ASLR slide of the traced image. Needed for MGIC records "
-            "with absolute pointers when the image is position-independent. "
-            "For non-PIE executables it defaults to 0."
+            "Offset to apply to TRCE-record pointers before resolving\n"
+            "them in the `trace_info_file`. Needed for MGIC records\n"
+            "with absolute pointers when the executable is position-independent.\n"
+            "For non-PIE executables it defaults to 0.\n"
         ),
     )
     _ = run_parser.add_argument(
@@ -222,9 +255,9 @@ def build_parser() -> ArgumentParser:
         default=None,
         metavar="N",
         help=(
-            "Link-time virtual address of the section's first byte. Usually "
-            "read from the executable or JSON export; needed for raw section "
-            "bytes with absolute pointers."
+            "Link-time virtual address of the section's first byte. Usually\n"
+            "read from the executable or JSON export; needed for raw section\n"
+            "bytes with absolute pointers.\n"
         ),
     )
     _ = run_parser.add_argument(
@@ -234,7 +267,7 @@ def build_parser() -> ArgumentParser:
         const="relative",
         choices=["none", "absolute", "relative"],
         type=str,
-        help="Prepend, to every line of trace output, the source location where it originated.",
+        help="Prepend, to every line of trace output,\nthe source location where it originated.",
     )
     _ = run_parser.add_argument(
         "--src-hyperlinks", action="store_true", help="Doesn't work yet."
@@ -242,24 +275,31 @@ def build_parser() -> ArgumentParser:
     _ = run_parser.add_argument(
         "--debug-script",
         action="store_true",
-        help="Make the script output trace information for debugging, including the byte tree of every decoded trace.",
+        help="Output verbose emtrace-library-internal information for debugging.",
     )
     _ = run_parser.add_argument(
         "--drop-undecodable",
         action="store_true",
-        help="Don't output traces containing values that could not be decoded (e.g. because of an unknown type id). By default such values are shown as placeholders. Either way a warning is printed to stderr.",
+        help=(
+            "Don't output traces containing values that could not be decoded\n"
+            "(e.g. because of an unknown type id).\n"
+            "By default such values are shown as placeholders.\n"
+            "Either way a warning is printed to stderr\n"
+        ),
     )
     _ = run_parser.add_argument(
         "--test",
         nargs="?",
         const=".emt_exp",
         default=None,
-        help="Run emtrace in test mode. This will read the expected output from the ELF section specified (default: .emt_exp), and will compare it against the actual output. A non-zero exit code is returned, and a diff is written to stdout in case of failure.",
-    )
-    _ = run_parser.add_argument(
-        "--check-available",
-        action="store_true",
-        help="Exit with exit code zero and don't do anything else.",
+        help=(
+            "Run emtrace in test mode. No decoded log is printed,\n"
+            "instead it is compared to an expected reference output,\n"
+            "that is expected to be embedded in the binary\n"
+            "(by default in section: .emt_exp).\n"
+            "A non-zero exit code is returned,\n"
+            "and a diff is written to stdout in case of failure.\n"
+        ),
     )
     run_parser.set_defaults(func=run_cmd.cmd_run)
 
@@ -288,7 +328,7 @@ def build_parser() -> ArgumentParser:
     _ = check_parser.add_argument(
         "--debug-script",
         action="store_true",
-        help="Print an annotated listing of every record to stderr (for development use only).",
+        help="Print an annotated listing of every record to stderr (intended for development/debugging purposes).",
     )
     check_parser.set_defaults(func=read_cmds.cmd_check)
 
@@ -312,7 +352,7 @@ def build_parser() -> ArgumentParser:
     _ = export_parser.add_argument(
         "--debug-script",
         action="store_true",
-        help="Print an annotated listing of every record to stderr (for development use only).",
+        help="Print an annotated listing of every record to stderr (intended for development/debugging purposes).",
     )
     export_parser.set_defaults(func=read_cmds.cmd_export)
 
@@ -352,7 +392,7 @@ def build_parser() -> ArgumentParser:
     _ = inspect_parser.add_argument(
         "--debug-script",
         action="store_true",
-        help="Print an annotated listing of every record to stderr (for development use only).",
+        help="Print an annotated listing of every record to stderr (intended for development/debugging purposes).",
     )
     inspect_parser.set_defaults(func=read_cmds.cmd_inspect)
 

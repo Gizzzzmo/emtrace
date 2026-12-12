@@ -35,16 +35,13 @@ def _run_test_comparison(captured_output: bytes, expected_output: bytes) -> int:
 
 def cmd_run(args: Any) -> int:
     """Process the trace output of a binary (the old `emtrace` script)."""
-    if args.check_available:
-        return 0
-
     if args.search_in_path:
-        path = shutil.which(args.trace_info)
+        path = shutil.which(args.trace_info_file)
         if path is not None:
-            args.trace_info = path
+            args.trace_info_file = path
 
-    args.trace_info = str(Path(args.trace_info).resolve())
-    args.input = get_input_stream(args.input, [args.trace_info] + args.run_args)
+    args.trace_info_file = str(Path(args.trace_info_file).resolve())
+    args.input = get_input_stream(args.input, [args.trace_info_file] + args.run_args)
 
     # lazy evaluate the default option ('emtrace_input.bin') of the argument
     if type(args.dump_input) is str:
@@ -67,7 +64,7 @@ def cmd_run(args: Any) -> int:
 
     meta_file_arg = getattr(args, "meta_file", None)
     report = run_emtrace(
-        Path(args.trace_info),
+        Path(args.trace_info_file),
         args.format,
         patched_input,
         ostream,
