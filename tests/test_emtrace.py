@@ -33,7 +33,10 @@ from _e2e import (
     c_build_dirs,
     edit_build_dir,
     invoke_cli,
+    is_elf,
+    objcopy_path,
     parameterize,
+    parse_executable,
     parser_env,
     require,
     run_executable,
@@ -321,8 +324,13 @@ def test_nonload_on_executable(edit_case: Case) -> None:
     `emtrace run --test` still decodes its output against .emt_exp, that
     `emtrace check` still passes, and that the section really lost its
     loadable flag and its address.
+
+    Skips non-ELF images: clearing the loadable flag and the section address
+    is an ELF-only concept (PE and Mach-O have no equivalent).
     """
     executable = require(edit_case)
+    if not is_elf(executable):
+        pytest.skip(f"nonload is ELF-only; {executable.name} is not an ELF image")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         copy_path = Path(tmpdir) / "nonloaded"
@@ -389,7 +397,7 @@ def test_strip_on_executable(edit_case: Case) -> None:
         )
         assert "error" in result.stderr_text
 
-        parsed = lief.ELF.parse(str(copy_path))
+        parsed = parse_executable(copy_path)
         assert parsed is not None
         assert parsed.get_section(".emtrace") is None
         assert b"MGIC" not in copy_path.read_bytes()
@@ -459,25 +467,37 @@ def test_strip_experimental_be_on_real_binary() -> None:
             )
 
 
-@pytest.mark.skipif(shutil.which("objcopy") is None, reason="objcopy not installed")
+_OBJCOPY = objcopy_path()
+
+
+@pytest.mark.skipif(
+    _OBJCOPY is None, reason="neither objcopy nor llvm-objcopy is installed"
+)
 def test_strip_matches_objcopy(objcopy_case: Case) -> None:
     """
     Differential test against `objcopy --remove-section .emtrace`: both tools
-    must produce a binary with no .emtrace section that still runs and whose
-    traces no longer parse.  (Only behavioral parity is asserted; the rebuilt
-    bytes legitimately differ.)
+    must produce a binary with no .emtrace section whose traces no longer
+    parse.  (Only behavioral parity is asserted; the rebuilt bytes legitimately
+    differ.)  Uses GNU `objcopy` when present, else `llvm-objcopy`.
+
+    Removing a non-final section from a PE image leaves an unmapped page hole
+    between the remaining sections, which the Windows loader rejects; LIEF's
+    `emtrace strip` absorbs that gap into the preceding section instead.  The
+    "still runs" parity assertion therefore only applies to ELF images.
     """
     executable = require(objcopy_case)
+    objcopy = _OBJCOPY
+    assert objcopy is not None  # guaranteed by the skipif marker above
 
     with tempfile.TemporaryDirectory() as tmpdir:
         oc_path = Path(tmpdir) / "oc-stripped"
         result = subprocess.run(
-            ["objcopy", "--remove-section", ".emtrace", str(executable), str(oc_path)],
+            [objcopy, "--remove-section", ".emtrace", str(executable), str(oc_path)],
             capture_output=True,
             timeout=30,
         )
         assert result.returncode == 0, (
-            f"objcopy --remove-section failed:\nSTDERR:\n{result.stderr.decode()}"
+            f"{objcopy} --remove-section failed:\nSTDERR:\n{result.stderr.decode()}"
         )
 
         em_path = Path(tmpdir) / "em-stripped"
@@ -488,14 +508,26 @@ def test_strip_matches_objcopy(objcopy_case: Case) -> None:
         )
 
         for path in (oc_path, em_path):
-            parsed = lief.ELF.parse(str(path))
+            parsed = parse_executable(path)
             assert parsed is not None
             assert parsed.get_section(".emtrace") is None
             assert b"MGIC" not in path.read_bytes()
-            run = subprocess.run([str(path)], capture_output=True, timeout=5)
-            assert run.returncode == 0, f"{path} does not run anymore"
             check = invoke_cli(["check", str(path)])
             assert check.returncode == 1, f"check passed on {path}"
+
+        # `emtrace strip` must always leave a runnable binary.
+        run = subprocess.run([str(em_path)], capture_output=True, timeout=5)
+        assert run.returncode == 0, (
+            f"The emtrace-stripped copy of {executable} does not run anymore:\n"
+            f"STDOUT:\n{run.stdout.decode()}\nSTDERR:\n{run.stderr.decode()}"
+        )
+
+        if is_elf(executable):
+            run = subprocess.run([str(oc_path)], capture_output=True, timeout=5)
+            assert run.returncode == 0, (
+                f"The objcopy-stripped copy of {executable} does not run anymore:\n"
+                f"STDOUT:\n{run.stdout.decode()}\nSTDERR:\n{run.stderr.decode()}"
+            )
 
 
 # Must match the `.section` of rust/examples/test_section.rs and
@@ -509,13 +541,21 @@ def _check_custom_section(example_binary: Path, raw_path: Path, tmpdir: Path) ->
 
     The binary has to host its single magic, and all its records in `CUSTOM_SECTION`.
     """
-    # The default section name finds no `.emtrace` section here - and still
-    # succeeds: load_format_info degrades to scanning the whole file for the
-    # MGIC record when the named section is absent. Locks in that fallback.
-    default_export = invoke_cli(["export", str(example_binary)])
-    assert default_export.returncode == 0, (
-        f"whole-file fallback export failed: {default_export.stderr_text}"
+    # When the binary has no `.emtrace` section, a default export must still
+    # succeed: load_format_info degrades to scanning the whole file for the
+    # MGIC record. Locks in that fallback. Some linkers (notably MSVC) keep an
+    # empty `.emtrace` placeholder section even though every record was moved
+    # to the custom section; there `auto` selects `.emtrace` by design, so
+    # there is no fallback to exercise.
+    parsed = parse_executable(example_binary)
+    has_default_section = (
+        parsed is not None and parsed.get_section(".emtrace") is not None
     )
+    if not has_default_section:
+        default_export = invoke_cli(["export", str(example_binary)])
+        assert default_export.returncode == 0, (
+            f"whole-file fallback export failed: {default_export.stderr_text}"
+        )
 
     fmt_json = tmpdir / "format.json"
     exported = invoke_cli(
@@ -584,6 +624,8 @@ def test_packet_header_modes_inspect_and_edit_on_real_binary(
     Checks `--packet-header always` / `never`, `--with-src-loc` ordering
     (source location before header), `emtrace inspect` showing `.emtmeta` +
     `PHDR`, and `nonload`/`strip` acting on `.emtmeta` alongside `.emtrace`.
+    The `nonload` part only runs for ELF images (PE and Mach-O have no
+    loadable-flag equivalent).
     """
     executable = require(packet_case)
     tag = packet_case.impl
@@ -623,21 +665,26 @@ def test_packet_header_modes_inspect_and_edit_on_real_binary(
     assert "flags 0x1 (packet header)" in inspect_out
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        nonloaded = Path(tmpdir) / "nonloaded"
-        result = invoke_cli(["nonload", str(executable), "--output", str(nonloaded)])
-        assert result.returncode == 0, f"emtrace nonload failed: {result.stderr_text}"
-        parsed_nl = lief.ELF.parse(str(nonloaded))
-        assert parsed_nl is not None
-        for sec_name in (".emtrace", ".emtmeta"):
-            sec = parsed_nl.get_section(sec_name)
-            assert sec is not None
-            assert not sec.has(lief.ELF.Section.FLAGS.ALLOC)
-            assert int(sec.virtual_address) == 0
+        if is_elf(executable):
+            nonloaded = Path(tmpdir) / "nonloaded"
+            result = invoke_cli(
+                ["nonload", str(executable), "--output", str(nonloaded)]
+            )
+            assert result.returncode == 0, (
+                f"emtrace nonload failed: {result.stderr_text}"
+            )
+            parsed_nl = parse_executable(nonloaded)
+            assert parsed_nl is not None
+            for sec_name in (".emtrace", ".emtmeta"):
+                sec = parsed_nl.get_section(sec_name)
+                assert sec is not None
+                assert not sec.has(lief.ELF.Section.FLAGS.ALLOC)
+                assert int(sec.virtual_address) == 0
 
         stripped = Path(tmpdir) / "stripped"
         result = invoke_cli(["strip", str(executable), "--output", str(stripped)])
         assert result.returncode == 0, f"emtrace strip failed: {result.stderr_text}"
-        parsed_st = lief.ELF.parse(str(stripped))
+        parsed_st = parse_executable(stripped)
         assert parsed_st is not None
         assert parsed_st.get_section(".emtrace") is None
         assert parsed_st.get_section(".emtmeta") is None

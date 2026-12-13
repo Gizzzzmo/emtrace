@@ -11,6 +11,7 @@ import functools
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
@@ -207,6 +208,36 @@ def require(case: Case) -> Path:
             "(see `just build_all`)."
         )
     return case.executable
+
+
+def parse_executable(path: Path) -> Any | None:
+    """Parse *path* as any supported executable format (ELF, PE, or Mach-O)."""
+    return lief.parse(str(path))
+
+
+def is_elf(executable: Path) -> bool:
+    """Whether *executable* is an ELF image.
+
+    ``nonload`` (clearing the loadable flag/address) only exists for ELF; the
+    PE and Mach-O backends refuse it.
+    """
+    return bool(lief.is_elf(str(executable)))
+
+
+_OBJCOPY_NAMES = ("objcopy", "llvm-objcopy")
+
+
+def objcopy_path() -> str | None:
+    """Path to a GNU or LLVM ``objcopy``, preferring ``objcopy``.
+
+    LLVM installations usually only ship ``llvm-objcopy``; both understand the
+    ``--remove-section`` form used by the differential strip test.
+    """
+    for name in _OBJCOPY_NAMES:
+        path = shutil.which(name)
+        if path is not None:
+            return path
+    return None
 
 
 def invoke_cli(args: list[str]) -> CliResult:
