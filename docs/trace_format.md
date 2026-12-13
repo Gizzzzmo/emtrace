@@ -1,7 +1,30 @@
 # Trace Format
 
-This document described the format of the binary data in `.emtrace` sections of
-executables, and the format of the runtime-emitted trace stream.
+This document describes the format of the binary data in the `.emtrace` and
+`.emtmeta` sections of executables, and the format of the runtime-emitted trace
+stream.
+
+## Sections
+
+Trace metadata is split across two sections:
+
+- **`.emtrace`** holds the single `MGIC` record and all `TRCE` records. Every
+  `TRCE` record is addressed at runtime by a shifted pointer (absolute or
+  `MGIC`-relative), so every record in `.emtrace` is subject to the section's
+  `EMT_ALIGNMENT_POWER` alignment and pointer-encoding rules.
+- **`.emtmeta`** is an optional section for metadata records that are never
+  addressed by runtime pointers — currently `PHDR` (packet header) records, and
+  future global metadata such as type aliases. Because records in `.emtmeta` are
+  not referenced by runtime pointers, they do not need `2^EMT_ALIGNMENT_POWER`
+  alignment, do not push `TRCE` records further from `MGIC`, and can be read
+  without scanning all `TRCE` records.
+
+Neither section is read by the program at runtime; in custom (e.g. embedded)
+linker scripts both should be placed in non-loadable `(INFO)` / `NOLOAD` regions
+with `KEEP(*(.emtrace))` and `KEEP(*(.emtmeta))` so that the linker does not
+discard unreferenced metadata under `--gc-sections`.
+
+## Record Framing
 
 The trace format consists of multiple records. Each record starts with the
 ascii-encoded string `EMT`, followed by seven single-byte numbers. The first
@@ -83,29 +106,29 @@ carry their own versions.
   version higher than the one they know may attempt to decode the record with
   the rules of the known minor version.
 
-The descriptions in this document are for versions 2.0 for `MGIC` and 3.0 for
-`TRCE`.
+The descriptions in this document are for versions 3.0 for `MGIC`, 3.0 for
+`TRCE`, and 1.0 for `PHDR`.
 
 ## Record Types
 
-Currently there exist two record types, but the uniform `EMT`-prefix scheme
+Currently there exist three record types, but the uniform `EMT`-prefix scheme
 described above allows for future extensions in a way where older parsers can
 skip over unknown record types.
 
 ### Magic Record `MGIC`
 
-The magic record contains the global metadata about the trace data that cannot
-be derived from the individual records. In a normal file format this would be
-specified to be at the start of the file. But since the only way to force most
-compilers to do this is with a custom linker script, this record may appear
-*anywhere*, but must contain a long (32 byte) *magic* byte-string that is
-unlikely to appear anywhere else.
+The magic record lives in `.emtrace` and contains the global metadata about the
+trace data that cannot be derived from the individual records. In a normal file
+format this would be specified to be at the start of the file. But since the
+only way to force most compilers to do this is with a custom linker script, this
+record may appear *anywhere* in `.emtrace`, but must contain a long (32 byte)
+*magic* byte-string that is unlikely to appear anywhere else.
 
 In other words, to parse trace data, first search for these magic bytes, then
 parse the record it is contained in, and then use the parsed metadata to parse
 the runtime stream.
 
-There must be *exactly one* `MGIC` record in a section. Only the final linked
+There must be *exactly one* `MGIC` record in `.emtrace`. Only the final linked
 artifact (executable or shared object) contains a `MGIC` record. Intermediate
 artifacts — object files and static archives — contain only self-describing
 records, so that records from artifacts built with different emtrace versions
@@ -118,7 +141,7 @@ In hexadecimal the magic string is:
 It must lie at the beginning of the magic record's payload.
 
 The metadata is structured as follows: Immediately after the magic string there
-are four more single-byte integers:
+are five more single-byte integers:
 
 - The first describes how many bytes make up an `emt_ptr_t`, does not need to be
   a power of 2. It is ignored by the *MGIC-delta* pointer encoding, which has no
@@ -137,20 +160,27 @@ are four more single-byte integers:
   - `2`: *MGIC-delta* — each pointer is a zigzag LEB128 varint holding the
     difference between the runtime address of its `TRCE` record and the runtime
     address of the `MGIC` record, right-shifted by `EMT_ALIGNMENT_POWER`.
+- The fifth is a *flags* bitmask:
+  - Bit `0` (`0x01`): *packet header present* — every runtime event starts with
+    the packet header arguments described by the `PHDR` record in `.emtmeta`.
+  - Bits `1`–`7`: reserved and must be `0`. Parsers must reject `MGIC` records
+    with unknown flag bits set.
 
-The value `0` is reserved and invalid. The absolute encoding cannot recover the
-ASLR slide from the stream. A parser therefore needs the runtime address of
-section offset 0: from the executable's section metadata when the image is not
-position-independent, or from an explicit load offset / section address
-otherwise.
+The pointer encoding value `0` is reserved and invalid. The absolute encoding
+cannot recover the ASLR slide from the stream. A parser therefore needs the
+runtime address of section offset 0: from the executable's section metadata when
+the image is not position-independent, or from an explicit load offset / section
+address otherwise.
 
 ### Alignment
 
-`EMT_ALIGNMENT_POWER` is a global property of the section: every record must
-start at an address that is a multiple of `2^EMT_ALIGNMENT_POWER` — both
-relative to the start of the section, and in the loaded binary's virtual address
-space. This guarantees that shifting runtime addresses right by the alignment
-power, as described below, is lossless.
+`EMT_ALIGNMENT_POWER` is a global property of the `.emtrace` section: every
+record in `.emtrace` must start at an address that is a multiple of
+`2^EMT_ALIGNMENT_POWER` — both relative to the start of the section, and in the
+loaded binary's virtual address space. This guarantees that shifting runtime
+addresses right by the alignment power, as described below, is lossless. Records
+in `.emtmeta` are never addressed by runtime pointers and are not subject to
+this alignment requirement.
 
 Since records are self-describing but the alignment power is only declared in
 the `MGIC` record, inspection tools verify consistency:
@@ -175,10 +205,10 @@ in the final binary. The inspection tools detect this mismatch.
 
 ### Trace Record `TRCE`
 
-Each `TRCE` record describes a single trace in the program. It contains a format
-string, a formatter id, and a tree-like description of the types of all values
-that are later emitted at runtime when `EMTRACE()` is invoked, thus enabling
-decoding the runtime stream.
+Each `TRCE` record lives in `.emtrace` and describes a single trace in the
+program. It contains a format string, a formatter id, and a tree-like
+description of the types of all values that are later emitted at runtime when
+`EMTRACE()` is invoked, thus enabling decoding the runtime stream.
 
 The type information takes the form of a tree because types can be nested. For
 example to decode a sequence (`list`-type) of values we also need to know what
@@ -267,29 +297,55 @@ start of the payload*!!):
 All `size_t` values in a `TRCE` record are stored with the record's `size_t`
 width and endianness, as described above.
 
-#### Runtime stream format
+### Packet Header Record `PHDR`
 
-At runtime, each time a trace is emitted it writes a record pointer followed by
-its arguments. The pointer representation depends on the `MGIC` record's pointer
-encoding:
+The optional `PHDR` record lives in `.emtmeta` (never in `.emtrace`) and
+describes a per-packet header emitted at the beginning of every runtime trace
+event — for example a monotonic sequence counter or a timestamp — together with
+the format string and formatter used to format it.
 
-- *Absolute*: Every event starts with the event record's runtime address,
-  right-shifted by `EMT_ALIGNMENT_POWER` and stored in a little-endian
-  `emt_ptr_t`.
-- *MGIC-delta*: Every event starts with an unsigned LEB128 varint containing the
-  zigzag-encoded value
-  `(runtime_address(event_record) - runtime_address(MGIC)) / 2^EMT_ALIGNMENT_POWER`.
-  The difference is exact because all records are aligned. The parser recovers
-  the section offset by adding `delta × 2^EMT_ALIGNMENT_POWER` to the section
-  offset of the `MGIC` record. There is no fixed pointer width and no address
-  bound.
+The `PHDR` record's payload has the exact same layout as a `TRCE` version 3.0
+record: runtime data major and minor version, top-level argument count, format
+string pointer, pre-order type trees (with padding), formatter id, source file
+pointer, source line, and the pointed-to strings. All `size_t` values in a
+`PHDR` record use the `size_t` width and endianness declared by its own framing.
+
+In a linked binary, the presence of `PHDR` records must match bit `0` of the
+`MGIC` record's `flags` byte:
+
+- When the packet-header flag is set, `.emtmeta` must exist and contain *exactly
+  one* `PHDR` record.
+- When the packet-header flag is clear (or for `MGIC` versions prior to 3.0),
+  `.emtmeta` (if present) must contain *no* `PHDR` records.
+
+## Runtime Stream Format
+
+At runtime, each trace event writes:
+
+1. **Packet header arguments** *(only when bit `0` of `MGIC` `flags` is set)*:
+   the runtime bytes of every top-level argument in the `PHDR` record, encoded
+   using the `PHDR` record's runtime data version and endianness.
+2. **Record pointer**: identifies the `TRCE` record for this event. Its
+   representation depends on the `MGIC` record's pointer encoding:
+   - *Absolute*: the `TRCE` record's runtime address, right-shifted by
+     `EMT_ALIGNMENT_POWER` and stored in a little-endian `emt_ptr_t`.
+   - *MGIC-delta*: an unsigned LEB128 varint containing the zigzag-encoded value
+     `(runtime_address(event_record) - runtime_address(MGIC)) / 2^EMT_ALIGNMENT_POWER`.
+     The difference is exact because all records in `.emtrace` are aligned. The
+     parser recovers the section offset by adding
+     `delta × 2^EMT_ALIGNMENT_POWER` to the section offset of the `MGIC` record.
+     There is no fixed pointer width and no address bound.
+3. **Trace arguments**: the runtime bytes of every top-level argument in the
+   referenced `TRCE` record, encoded using that `TRCE` record's runtime data
+   version and endianness.
 
 Zigzag encoding maps a signed integer `n` to `(n << 1)` for `n >= 0`, and to
 `(-n << 1) - 1` for `n < 0`. The result is then written as an unsigned LEB128
 varint (seven bits per byte, least-significant group first, high bit set when
 another byte follows).
 
-After the record pointer, each event writes:
+Each argument (both in the packet header and in the trace body) is serialized
+according to its type tree as follows:
 
 - For `EMT_FLAG_STATIC` leaves: exactly `size` bytes.
 - For `EMT_FLAG_STATIC` composites: the concatenation of `size` elements, where
@@ -304,5 +360,11 @@ After the record pointer, each event writes:
 - followed by exactly `padding` bytes, which are discarded for decoding
   purposes.
 
-Argument values in the stream are stored with the endianness of the `TRCE`
-record they belong to.
+Argument values in the stream are stored with the endianness of the record
+(`PHDR` or `TRCE`) they belong to.
+
+When a packet header is present, its arguments are formatted independently using
+the `PHDR` record's format string and formatter, and prepended to the formatted
+output of the `TRCE` record. By default, parsers prepend the formatted header
+only when starting on a fresh output line (with options to always prepend it or
+omit it).
