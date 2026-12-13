@@ -153,7 +153,7 @@ def build_parser() -> ArgumentParser:
         default="auto",
         choices=["auto", "exe", "elf", "pe", "macho", "json", "binary"],
         help=(
-            "Format that the main trace is in.\n"
+            "Format that the trace_info_file is in.\n"
             "By default (or when explicitly set to 'auto') try to auto-detect,\n"
             "which means first try to parse it as an executable file\n"
             "(meaning either ELF, PE, or MachO).\n"
@@ -167,17 +167,17 @@ def build_parser() -> ArgumentParser:
         nargs="?",
         default="run",
         help=(
-            "Where to get binary's trace output from.\n"
+            "Where to get the binary's trace output from.\n"
             "If not supplied execute the provided binary file,\n"
             "and reads its stdout.\n\n"
             "This can also be made explicit by setting it to 'run'. Otherwise:\n"
             "  - If set to 'stdin' read from stdin.\n"
-            "  - If it's an IP address attempt to open a tcp connection to \n"
+            "  - If it's an IP address open a tcp connection to \n"
             "    that socket and read the input from there.\n"
             "  - In all other cases default to interpreting the argument as a file path\n"
             "    from which the data will be read.\n\n"
             "To read from a file named 'run' or 'stdin' or one that looks like an IP address\n"
-            "you can specify files with a prefix file://path/to/file.\n"
+            "you can specify files with a prefix: file://path/to/file.\n"
             "Tcp-, and also unix-, sockets can also be forced with either tcp://<ip>:<port>\n"
             "or unix://path/to/unix/socket"
         ),
@@ -282,10 +282,8 @@ def build_parser() -> ArgumentParser:
         "--drop-undecodable",
         action="store_true",
         help=(
-            "Don't output traces containing values that could not be decoded\n"
-            "(e.g. because of an unknown type id).\n"
+            "Don't output traces containing values that could not be decoded.\n"
             "By default such values are shown as placeholders.\n"
-            "Either way a warning is printed to stderr\n"
         ),
     )
     _ = run_parser.add_argument(
@@ -294,8 +292,8 @@ def build_parser() -> ArgumentParser:
         const=".emt_exp",
         default=None,
         help=(
-            "Run emtrace in test mode. No decoded log is printed,\n"
-            "instead it is compared to an expected reference output,\n"
+            "Run emtrace in test mode. No decoded log is printed.\n"
+            "Instead it is compared to an expected reference output,\n"
             "that is expected to be embedded in the binary\n"
             "(by default in section: .emt_exp).\n"
             "A non-zero exit code is returned,\n"
