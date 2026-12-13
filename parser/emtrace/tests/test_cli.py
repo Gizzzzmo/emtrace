@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from emtrace import __version__, provenance
-from emtrace.cli import edit_cmds, read_cmds, run_cmd, version_cmd
+from emtrace.cli import edit_cmds, read_cmds, version_cmd
 from emtrace.cli.main import build_parser
 
 from .test_inspector import aligned_section, build_archive, build_minimal_elf_o

@@ -1,14 +1,45 @@
-import contextlib
-import json
-import os
+"""End-to-end tests for the C, C++, and Rust implementations.
+
+Select one implementation with the markers registered in ``pytest.ini``::
+
+    just eetest -m c
+    just eetest -m cpp
+    just eetest -m rust
+
+The same selection works through the implementation prefix in the parameter
+IDs, for example ``just eetest -k 'c:'``.
+
+The C/C++ build directories are explicit. Override them with
+``--c-build-dir`` (repeatable), ``EMTRACE_C_BUILD_DIRS`` (path-separated), or
+``tests/build_dirs.json`` (paths relative to this directory). The Rust example
+directories follow ``--rust-build-dir``, ``EMTRACE_RUST_BUILD_DIRS``,
+``CARGO_TARGET_DIR``, or ``rust/target/{debug,release}/examples``.
+"""
+
+from __future__ import annotations
+
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, cast
 
+import lief
 import pytest
+from _e2e import (
+    Case,
+    Impl,
+    build_cases,
+    c_build_dirs,
+    edit_build_dir,
+    invoke_cli,
+    parameterize,
+    parser_env,
+    require,
+    run_executable,
+    rust_build_dirs,
+    section_bytes,
+)
 
 # Add paths to test executables here.
 # These executables have to have a .emt_exp section
@@ -16,6 +47,28 @@ import pytest
 # If a binary specified here does not exist, the test is skipped.
 # `just build_all` should build all binaries.
 C_TEST_EXECUTABLES = [
+    "examples/test_basic",
+    "examples/test_basic_cobs",
+    "examples/test_integers",
+    "examples/test_integers_cobs",
+    "examples/test_strings",
+    "examples/test_strings_cobs",
+    "examples/test_doubles",
+    "examples/test_doubles_cobs",
+    "examples/test_mixed",
+    "examples/test_mixed_cobs",
+    "examples/test_edge_cases",
+    "examples/test_edge_cases_cobs",
+    "examples/test_large_numbers",
+    "examples/test_large_numbers_cobs",
+    "examples/test_arr",
+    "examples/test_arr_cobs",
+    "examples/test_packet_header",
+    "examples/test_packet_header_cobs",
+    "examples/interop_c_host",
+]
+
+CPP_TEST_EXECUTABLES = [
     "examples/test_basic_cpp",
     "examples/test_basic_cobs_cpp",
     "examples/test_integers_cpp",
@@ -51,25 +104,6 @@ C_TEST_EXECUTABLES = [
     "examples/test_custom_sink_cpp",
     "examples/test_global_sink_cpp",
     "examples/test_global_sink_factory_cpp",
-    "examples/test_basic",
-    "examples/test_basic_cobs",
-    "examples/test_integers",
-    "examples/test_integers_cobs",
-    "examples/test_strings",
-    "examples/test_strings_cobs",
-    "examples/test_doubles",
-    "examples/test_doubles_cobs",
-    "examples/test_mixed",
-    "examples/test_mixed_cobs",
-    "examples/test_edge_cases",
-    "examples/test_edge_cases_cobs",
-    "examples/test_large_numbers",
-    "examples/test_large_numbers_cobs",
-    "examples/test_arr",
-    "examples/test_arr_cobs",
-    "examples/test_packet_header",
-    "examples/test_packet_header_cobs",
-    "examples/interop_c_host",
 ]
 
 # Executables that are expected to FAIL `emtrace check`: they deliberately
@@ -82,31 +116,6 @@ C_TEST_EXECUTABLES_EXPECT_CHECK_FAILURE = [
     "examples/test_too_many_records",
     "examples/test_too_many_records_cobs",
 ]
-
-_DEFAULT_BUILD_DIRS = [
-    "../c/build/clang/rel",
-    "../c/build/clang/dbg",
-    "../c/build/clang/opt-dbg",
-]
-
-
-def _load_build_dirs() -> list[str]:
-    """Build dirs from build_dirs.json if present, else the default list."""
-    build_dir_file = Path(__file__).parent / "build_dirs.json"
-    if build_dir_file.is_file():
-        with open(build_dir_file) as fp, contextlib.suppress(Exception):
-            loaded: list[str] = json.load(fp)
-            return loaded
-    return _DEFAULT_BUILD_DIRS
-
-
-C_BUILD_DIRS = _load_build_dirs()
-
-# The strip/nonload tests edit the binaries themselves and are comparatively
-# slow, so they only run against one build directory (the compiled code is
-# identical across presets).
-EDIT_BUILD_DIR = "../c/build/clang/rel"
-EDIT_TEST_EXECUTABLES = [f"{EDIT_BUILD_DIR}/{exe}" for exe in C_TEST_EXECUTABLES]
 
 RUST_TEST_EXECUTABLES: list[str] = [
     "test_basic",
@@ -124,303 +133,187 @@ RUST_TEST_EXECUTABLES: list[str] = [
     "interop_combined",
 ]
 
-RUST_BUILD_DIRS = [
-    "../rust/target/debug/examples/",
-    "../rust/target/release/examples/",
+PACKET_HEADER_C_EXECUTABLES = [
+    "examples/test_packet_header",
+    "examples/test_packet_header_cobs",
 ]
 
-TEST_EXECUTABLES: list[Path] = []
-
-for build_dir in RUST_BUILD_DIRS:
-    for test_exe in RUST_TEST_EXECUTABLES:
-        file = Path(__file__).parent.resolve() / build_dir / test_exe
-        if os.name == "nt":
-            file = file.with_suffix(".exe")
-
-        TEST_EXECUTABLES.append(file)
-
-for build_dir in C_BUILD_DIRS:
-    for test_exe in C_TEST_EXECUTABLES:
-        file: Path = Path(__file__).parent.resolve() / build_dir / test_exe
-        if os.name == "nt":
-            file = file.with_suffix(".exe")
-
-        TEST_EXECUTABLES.append(file)
-
-print(TEST_EXECUTABLES)
+PACKET_HEADER_CPP_EXECUTABLES = [
+    "examples/test_packet_header_cpp",
+    "examples/test_packet_header_cobs_cpp",
+]
 
 
-def _parser_env() -> tuple[str, dict[str, str]]:
-    """Parser directory and a subprocess environment with both packages on PYTHONPATH."""
-    pytest_dir = Path(__file__).parent
-    parser_dir = pytest_dir.parent / "parser"
-    paths = [str(parser_dir / "emtrace"), str(parser_dir / "emtrace-core")]
-    env = os.environ.copy()
-    existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = os.pathsep.join(paths + ([existing] if existing else []))
-    return str(parser_dir), env
+def _generic_cases(config: pytest.Config) -> list[Case]:
+    return (
+        build_cases("c", c_build_dirs(config), C_TEST_EXECUTABLES)
+        + build_cases("cpp", c_build_dirs(config), CPP_TEST_EXECUTABLES)
+        + build_cases("rust", rust_build_dirs(config), RUST_TEST_EXECUTABLES)
+    )
 
 
-@pytest.mark.parametrize("executable_path_str", TEST_EXECUTABLES)
-def test_check_on_executable(executable_path_str: str):
+def _edit_cases(
+    config: pytest.Config, impl: Impl, executables: list[str]
+) -> list[Case]:
+    build_dir = edit_build_dir(config)
+    if build_dir is None:
+        return []
+    return build_cases(impl, [build_dir], executables)
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """Build the implementation-specific test cases from the configured builds."""
+    config = metafunc.config
+    fixture_names = metafunc.fixturenames
+
+    if "case" in fixture_names:
+        parameterize(metafunc, "case", _generic_cases(config))
+    elif "overflow_case" in fixture_names:
+        parameterize(
+            metafunc,
+            "overflow_case",
+            build_cases(
+                "c",
+                c_build_dirs(config),
+                C_TEST_EXECUTABLES_EXPECT_CHECK_FAILURE,
+            ),
+        )
+    elif "edit_case" in fixture_names:
+        parameterize(
+            metafunc,
+            "edit_case",
+            _edit_cases(config, "c", C_TEST_EXECUTABLES)
+            + _edit_cases(config, "cpp", CPP_TEST_EXECUTABLES),
+        )
+    elif "objcopy_case" in fixture_names:
+        parameterize(
+            metafunc,
+            "objcopy_case",
+            _edit_cases(config, "c", C_TEST_EXECUTABLES[:1]),
+        )
+    elif "cpp_case" in fixture_names:
+        parameterize(
+            metafunc,
+            "cpp_case",
+            build_cases("cpp", c_build_dirs(config), ["examples/test_section_cpp"]),
+        )
+    elif "rust_case" in fixture_names:
+        parameterize(
+            metafunc,
+            "rust_case",
+            build_cases("rust", rust_build_dirs(config), ["test_section"]),
+        )
+    elif "packet_case" in fixture_names:
+        build_dir = edit_build_dir(config)
+        cases = (
+            build_cases("c", [build_dir], PACKET_HEADER_C_EXECUTABLES)
+            + build_cases("cpp", [build_dir], PACKET_HEADER_CPP_EXECUTABLES)
+            if build_dir is not None
+            else []
+        )
+        parameterize(metafunc, "packet_case", cases)
+
+
+def test_check_on_executable(case: Case) -> None:
     """
     Runs emtrace check on the .emtrace section of each test executable and
     verifies it passes conformance without errors.
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
-
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    _, env = _parser_env()
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "emtrace", "check", str(executable)],
-            capture_output=True,
-            check=True,
-            timeout=5,
-            env=env,
-        )
-    except subprocess.CalledProcessError as e:
-        pytest.fail(
-            "\n".join(
-                [
-                    f"emtrace check failed for {executable_path_str} with exit code {e.returncode}:",
-                    f"STDERR:\n{e.stderr.decode()}",
-                    f"STDOUT:\n{e.stdout.decode()}",
-                ]
-            ),
-            pytrace=False,
-        )
-    except subprocess.TimeoutExpired:
-        pytest.fail(f"Timeout running emtrace check for {executable_path_str}")
-
-    if result.stderr:
-        print(result.stderr.decode(), file=sys.stderr)
+    executable = require(case)
+    result = invoke_cli(["check", str(executable)])
+    assert result.returncode == 0, (
+        f"emtrace check failed for {executable} with exit code "
+        f"{result.returncode}:\nSTDOUT:\n{result.stdout_text}\n"
+        f"STDERR:\n{result.stderr_text}"
+    )
 
 
-@pytest.mark.parametrize(
-    "executable_path_str",
-    [
-        f"{build_dir}/{exe}"
-        for build_dir in C_BUILD_DIRS
-        for exe in C_TEST_EXECUTABLES_EXPECT_CHECK_FAILURE
-    ],
-)
-def test_check_address_overflow(executable_path_str: str):
+def test_check_address_overflow(overflow_case: Case) -> None:
     """
     Runs emtrace check on executables that deliberately declare more records
     than their emt_ptr_t can address, and verifies that check fails with the
     address-representability error.
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
-
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    _, env = _parser_env()
-
-    result = subprocess.run(
-        [sys.executable, "-m", "emtrace", "check", str(executable)],
-        capture_output=True,
-        timeout=5,
-        env=env,
-    )
-
-    stderr = result.stderr.decode()
+    executable = require(overflow_case)
+    result = invoke_cli(["check", str(executable)])
     assert result.returncode == 1, (
         f"emtrace check unexpectedly returned {result.returncode} for "
-        f"{executable_path_str}:\nSTDOUT:\n{result.stdout.decode()}\nSTDERR:\n{stderr}"
+        f"{executable}:\nSTDOUT:\n{result.stdout_text}\nSTDERR:\n"
+        f"{result.stderr_text}"
     )
-    assert "cannot be represented" in stderr
-    assert "1-byte emt_ptr_t" in stderr
+    assert "cannot be represented" in result.stderr_text
+    assert "1-byte emt_ptr_t" in result.stderr_text
 
 
-@pytest.mark.parametrize("executable_path_str", TEST_EXECUTABLES)
-def test_emtrace_json_roundtrip(executable_path_str: str):
+def test_emtrace_json_roundtrip(case: Case) -> None:
     """
     Exports the .emtrace section of an executable to JSON via emtrace export, runs the
     executable to capture its raw trace output, extracts the .emt_exp expected output
     from the ELF, then feeds the JSON and raw input into emtrace run in --test mode,
     comparing against the .emt_exp section (the same reference used by test_emtrace_on_executable).
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
-
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    parser_dir, env = _parser_env()
-    emtrace_script = str(pytest_dir.parent / "parser/emtrace.py")
-
-    # Import lief via the parser's own import path so we reuse the same lief
-    # that emtrace.py uses, without depending on pyelftools.
-    sys.path.insert(0, parser_dir)
-    try:
-        import lief as _lief
-    except ImportError:
-        pytest.skip("lief not available")
-    finally:
-        _ = sys.path.pop(0)
+    executable = require(case)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        json_path = os.path.join(tmpdir, "format.json")
-        raw_path = os.path.join(tmpdir, "raw.bin")
-        expected_path = os.path.join(tmpdir, "expected.bin")
+        json_path = Path(tmpdir) / "format.json"
+        raw_path = Path(tmpdir) / "raw.bin"
+        expected_path = Path(tmpdir) / "expected.bin"
 
         # Step 1: export .emtrace section to JSON.
-        try:
-            _ = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "emtrace",
-                    "export",
-                    str(executable),
-                    "--output",
-                    json_path,
-                ],
-                capture_output=True,
-                check=True,
-                timeout=5,
-                env=env,
-            )
-        except subprocess.CalledProcessError as e:
-            pytest.fail(
-                "\n".join(
-                    [
-                        f"emtrace export failed for {executable_path_str} with exit code {e.returncode}:",
-                        f"STDERR:\n{e.stderr.decode()}",
-                        f"STDOUT:\n{e.stdout.decode()}",
-                    ]
-                ),
-                pytrace=False,
-            )
+        exported = invoke_cli(["export", str(executable), "--output", str(json_path)])
+        assert exported.returncode == 0, (
+            f"emtrace export failed for {executable} with exit code "
+            f"{exported.returncode}:\nSTDOUT:\n{exported.stdout_text}\n"
+            f"STDERR:\n{exported.stderr_text}"
+        )
 
         # Step 2: run the executable to capture its raw trace output.
-        try:
-            run_result = subprocess.run(
-                [str(executable)],
-                capture_output=True,
-                check=True,
-                timeout=5,
-            )
-        except subprocess.CalledProcessError as e:
-            pytest.fail(
-                f"Executable {executable_path_str} exited with {e.returncode}.",
-                pytrace=False,
-            )
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"Timeout running {executable_path_str}")
-
-        with open(raw_path, "wb") as f:
-            _ = f.write(run_result.stdout)
+        process = run_executable(executable)
+        assert process.returncode == 0, (
+            f"Executable {executable} exited with {process.returncode}."
+        )
+        _ = raw_path.write_bytes(process.stdout)
 
         # Step 3: extract .emt_exp section from the executable using lief.
-        # Cast to Any: lief's stubs type the generic parse result as the base
-        # Binary, which does not declare get_section.
-        exe = cast("Any", _lief.parse(str(executable)))
-        if exe is None:
-            pytest.skip(f"lief could not parse {executable_path_str}")
-        exp_section = exe.get_section(".emt_exp")
-        if exp_section is None:
-            pytest.skip(f"No .emt_exp section in {executable_path_str}")
-        expected_bytes = bytes(exp_section.content).rstrip(b"\x00")
-
-        with open(expected_path, "wb") as f:
-            _ = f.write(expected_bytes)
+        expected_bytes = section_bytes(executable, ".emt_exp")
+        if expected_bytes is None:
+            pytest.skip(f"No .emt_exp section in {executable}")
+        _ = expected_path.write_bytes(expected_bytes)
 
         # Step 4: decode using emtrace run with JSON format info, raw input, and --test.
-        try:
-            _ = subprocess.run(
-                [
-                    sys.executable,
-                    emtrace_script,
-                    "run",
-                    json_path,
-                    "--input",
-                    "file://" + raw_path,
-                    "--test",
-                    expected_path,
-                ],
-                capture_output=True,
-                check=True,
-                timeout=5,
-            )
-        except subprocess.CalledProcessError as e:
-            pytest.fail(
-                "\n".join(
-                    [
-                        f"emtrace (JSON --test) failed for {executable_path_str} with exit code {e.returncode}:",
-                        f"STDERR:\n{e.stderr.decode()}",
-                        f"STDOUT:\n{e.stdout.decode()}",
-                    ]
-                ),
-                pytrace=False,
-            )
+        decoded = invoke_cli(
+            [
+                "run",
+                str(json_path),
+                "--input",
+                f"file://{raw_path}",
+                "--test",
+                str(expected_path),
+            ]
+        )
+        assert decoded.returncode == 0, (
+            f"emtrace (JSON --test) failed for {executable} with exit code "
+            f"{decoded.returncode}:\nSTDOUT:\n{decoded.stdout_text}\n"
+            f"STDERR:\n{decoded.stderr_text}"
+        )
 
 
-@pytest.mark.parametrize("executable_path_str", TEST_EXECUTABLES)
-def test_emtrace_on_executable(executable_path_str: str):
+def test_emtrace_on_executable(case: Case) -> None:
     """
     Runs an executable, captures its trace output, and then runs emtrace run
     in test mode to verify its output against the expected output embedded
     in the executable's .emt_exp section.
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
-
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    emtrace_script = pytest_dir.parent / "parser/emtrace.py"
-    try:
-        emtrace_process = subprocess.run(
-            [
-                sys.executable,
-                str(emtrace_script),
-                "run",
-                str(executable),
-                "--test",
-                "--debug-script",
-            ],
-            capture_output=True,
-            check=True,
-            timeout=5,
-        )
-    except subprocess.CalledProcessError as e:
-        pytest.fail(
-            "\n".join(
-                [
-                    f"emtrace.py failed for {executable_path_str} with exit code {e.returncode}:",
-                    f"STDERR:\n{e.stderr.decode()}",
-                    f"STDOUT:\n{e.stdout.decode()}",
-                ]
-            ),
-            pytrace=False,
-        )
-    except subprocess.TimeoutExpired:
-        pytest.fail(f"Timeout running emtrace.py for {executable_path_str}")
-
-    # The test passes if emtrace.py exits with 0.
-    # The output of the test is printed by emtrace.py itself.
-    print(emtrace_process.stdout.decode())
-    if emtrace_process.stderr:
-        print(emtrace_process.stderr.decode(), file=sys.stderr)
+    executable = require(case)
+    result = invoke_cli(["run", str(executable), "--test", "--debug-script"])
+    assert result.returncode == 0, (
+        f"emtrace.py failed for {executable} with exit code "
+        f"{result.returncode}:\nSTDOUT:\n{result.stdout_text}\n"
+        f"STDERR:\n{result.stderr_text}"
+    )
 
 
-@pytest.mark.parametrize("executable_path_str", EDIT_TEST_EXECUTABLES)
-def test_nonload_on_executable(executable_path_str: str):
+def test_nonload_on_executable(edit_case: Case) -> None:
     """
     Writes a copy of each test executable with `emtrace nonload` (the (INFO)
     linker-script effect: the .emtrace section stays in the file but is
@@ -429,64 +322,32 @@ def test_nonload_on_executable(executable_path_str: str):
     `emtrace check` still passes, and that the section really lost its
     loadable flag and its address.
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
+    executable = require(edit_case)
 
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    _parser_dir, env = _parser_env()
     with tempfile.TemporaryDirectory() as tmpdir:
-        copy_path = os.path.join(tmpdir, "nonloaded")
+        copy_path = Path(tmpdir) / "nonloaded"
 
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "emtrace",
-                "nonload",
-                str(executable),
-                "--output",
-                copy_path,
-            ],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        result = invoke_cli(["nonload", str(executable), "--output", str(copy_path)])
         assert result.returncode == 0, (
-            f"emtrace nonload failed for {executable_path_str}:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"emtrace nonload failed for {executable}:\n"
+            f"STDOUT:\n{result.stdout_text}\nSTDERR:\n{result.stderr_text}"
         )
-        assert "loadable flag cleared" in result.stdout.decode()
+        assert "loadable flag cleared" in result.stdout_text
 
-        result = subprocess.run(
-            [sys.executable, "-m", "emtrace", "run", copy_path, "--test"],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        result = invoke_cli(["run", str(copy_path), "--test"])
         assert result.returncode == 0, (
             f"emtrace run --test failed on the nonloaded copy of "
-            f"{executable_path_str}:\nSTDOUT:\n{result.stdout.decode()}\n"
-            f"STDERR:\n{result.stderr.decode()}"
+            f"{executable}:\nSTDOUT:\n{result.stdout_text}\n"
+            f"STDERR:\n{result.stderr_text}"
         )
 
-        result = subprocess.run(
-            [sys.executable, "-m", "emtrace", "check", copy_path],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        result = invoke_cli(["check", str(copy_path)])
         assert result.returncode == 0, (
-            f"emtrace check failed on the nonloaded copy of {executable_path_str}:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"emtrace check failed on the nonloaded copy of {executable}:\n"
+            f"STDOUT:\n{result.stdout_text}\nSTDERR:\n{result.stderr_text}"
         )
 
-        import lief
-
-        parsed = lief.ELF.parse(copy_path)
+        parsed = lief.ELF.parse(str(copy_path))
         assert parsed is not None
         sec = parsed.get_section(".emtrace")
         assert sec is not None
@@ -494,75 +355,47 @@ def test_nonload_on_executable(executable_path_str: str):
         assert int(sec.virtual_address) == 0
 
 
-@pytest.mark.parametrize("executable_path_str", EDIT_TEST_EXECUTABLES)
-def test_strip_on_executable(executable_path_str: str):
+def test_strip_on_executable(edit_case: Case) -> None:
     """
     Writes a copy of each test executable with `emtrace strip` (the .emtrace
     section entry removed and its content cleared) and verifies that the copy
     still runs, that `emtrace check` fails because the section is gone, and
     that no trace data remains in the file.
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
-
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    _, env = _parser_env()
+    executable = require(edit_case)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        copy_path = os.path.join(tmpdir, "stripped")
+        copy_path = Path(tmpdir) / "stripped"
 
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "emtrace",
-                "strip",
-                str(executable),
-                "--output",
-                copy_path,
-            ],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        result = invoke_cli(["strip", str(executable), "--output", str(copy_path)])
         assert result.returncode == 0, (
-            f"emtrace strip failed for {executable_path_str}:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"emtrace strip failed for {executable}:\n"
+            f"STDOUT:\n{result.stdout_text}\nSTDERR:\n{result.stderr_text}"
         )
-        assert "removed the .emtrace section entry" in result.stdout.decode()
+        assert "removed the .emtrace section entry" in result.stdout_text
 
-        result = subprocess.run([copy_path], capture_output=True, timeout=5)
+        result = subprocess.run([str(copy_path)], capture_output=True, timeout=5)
         assert result.returncode == 0, (
-            f"The stripped copy of {executable_path_str} does not run anymore:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"The stripped copy of {executable} does not run anymore:\n"
+            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n"
+            f"{result.stderr.decode()}"
         )
 
-        result = subprocess.run(
-            [sys.executable, "-m", "emtrace", "check", copy_path],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
-        stderr = result.stderr.decode()
+        result = invoke_cli(["check", str(copy_path)])
         assert result.returncode == 1, (
             f"emtrace check unexpectedly passed on the stripped copy of "
-            f"{executable_path_str}:\nSTDOUT:\n{result.stdout.decode()}\nSTDERR:\n{stderr}"
+            f"{executable}:\nSTDOUT:\n{result.stdout_text}\nSTDERR:\n"
+            f"{result.stderr_text}"
         )
-        assert "error" in stderr
+        assert "error" in result.stderr_text
 
-        import lief
-
-        parsed = lief.ELF.parse(copy_path)
+        parsed = lief.ELF.parse(str(copy_path))
         assert parsed is not None
         assert parsed.get_section(".emtrace") is None
-        assert b"MGIC" not in Path(copy_path).read_bytes()
+        assert b"MGIC" not in copy_path.read_bytes()
 
 
-def test_strip_experimental_be_on_real_binary():
+def test_strip_experimental_be_on_real_binary() -> None:
     """
     Strips a real big-endian binary with --experimental-be and verifies the
     section is gone, the traces no longer parse, and the binary still runs
@@ -575,71 +408,50 @@ def test_strip_experimental_be_on_real_binary():
     from a freestanding _start (MIPS exit syscall, code 42) plus a used
     .emtrace section holding marker bytes.
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / "data" / "mips-be-emtrace"
+    executable = Path(__file__).parent / "data" / "mips-be-emtrace"
     if not executable.exists():
         pytest.skip("BE fixture binary not found.")
 
-    _, env = _parser_env()
-
     with tempfile.TemporaryDirectory() as tmpdir:
-        copy_path = os.path.join(tmpdir, "stripped")
+        copy_path = Path(tmpdir) / "stripped"
 
-        result = subprocess.run(
-            [sys.executable, "-m", "emtrace", "strip", str(executable)],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        result = invoke_cli(["strip", str(executable)])
         assert result.returncode == 1, (
             f"emtrace strip unexpectedly accepted a BE binary without the flag:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"STDOUT:\n{result.stdout_text}\nSTDERR:\n{result.stderr_text}"
         )
-        assert "big-endian" in result.stderr.decode()
+        assert "big-endian" in result.stderr_text
 
-        result = subprocess.run(
+        result = invoke_cli(
             [
-                sys.executable,
-                "-m",
-                "emtrace",
                 "strip",
                 "--experimental-be",
                 str(executable),
                 "--output",
-                copy_path,
-            ],
-            capture_output=True,
-            timeout=30,
-            env=env,
+                str(copy_path),
+            ]
         )
         assert result.returncode == 0, (
             f"emtrace strip --experimental-be failed:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"STDOUT:\n{result.stdout_text}\nSTDERR:\n{result.stderr_text}"
         )
 
-        import lief
-
-        parsed = lief.ELF.parse(copy_path)
+        parsed = lief.ELF.parse(str(copy_path))
         assert parsed is not None
         assert parsed.get_section(".emtrace") is None
-        assert b"TRACE_MARKER_" not in Path(copy_path).read_bytes()
+        assert b"TRACE_MARKER_" not in copy_path.read_bytes()
 
-        result = subprocess.run(
-            [sys.executable, "-m", "emtrace", "check", copy_path],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        result = invoke_cli(["check", str(copy_path)])
         assert result.returncode == 1, (
             f"emtrace check unexpectedly passed on the stripped BE binary:\n"
-            f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+            f"STDOUT:\n{result.stdout_text}\nSTDERR:\n{result.stderr_text}"
         )
 
         if shutil.which("qemu-mips") is None:
             pytest.skip("qemu-mips not installed; skipping execution checks.")
-        for path, label in ((str(executable), "original"), (copy_path, "stripped")):
+        for path, label in ((executable, "original"), (copy_path, "stripped")):
             result = subprocess.run(
-                ["qemu-mips", path], capture_output=True, timeout=30
+                ["qemu-mips", str(path)], capture_output=True, timeout=30
             )
             assert result.returncode == 42, (
                 f"The {label} BE binary does not run anymore under qemu-mips "
@@ -648,28 +460,19 @@ def test_strip_experimental_be_on_real_binary():
 
 
 @pytest.mark.skipif(shutil.which("objcopy") is None, reason="objcopy not installed")
-@pytest.mark.parametrize("executable_path_str", EDIT_TEST_EXECUTABLES[:1])
-def test_strip_matches_objcopy(executable_path_str: str):
+def test_strip_matches_objcopy(objcopy_case: Case) -> None:
     """
     Differential test against `objcopy --remove-section .emtrace`: both tools
     must produce a binary with no .emtrace section that still runs and whose
     traces no longer parse.  (Only behavioral parity is asserted; the rebuilt
     bytes legitimately differ.)
     """
-    pytest_dir = Path(__file__).parent
-    executable = pytest_dir / executable_path_str
-
-    if not executable.exists():
-        pytest.skip(
-            f"Executable {executable_path_str} not found. Make sure it is built."
-        )
-
-    _, env = _parser_env()
+    executable = require(objcopy_case)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        oc_path = os.path.join(tmpdir, "oc-stripped")
+        oc_path = Path(tmpdir) / "oc-stripped"
         result = subprocess.run(
-            ["objcopy", "--remove-section", ".emtrace", str(executable), oc_path],
+            ["objcopy", "--remove-section", ".emtrace", str(executable), str(oc_path)],
             capture_output=True,
             timeout=30,
         )
@@ -677,41 +480,21 @@ def test_strip_matches_objcopy(executable_path_str: str):
             f"objcopy --remove-section failed:\nSTDERR:\n{result.stderr.decode()}"
         )
 
-        em_path = os.path.join(tmpdir, "em-stripped")
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "emtrace",
-                "strip",
-                str(executable),
-                "--output",
-                em_path,
-            ],
-            capture_output=True,
-            timeout=5,
-            env=env,
-        )
+        em_path = Path(tmpdir) / "em-stripped"
+        result = invoke_cli(["strip", str(executable), "--output", str(em_path)])
         assert result.returncode == 0, (
-            f"emtrace strip failed:\nSTDOUT:\n{result.stdout.decode()}\n"
-            f"STDERR:\n{result.stderr.decode()}"
+            f"emtrace strip failed:\nSTDOUT:\n{result.stdout_text}\n"
+            f"STDERR:\n{result.stderr_text}"
         )
-
-        import lief
 
         for path in (oc_path, em_path):
-            parsed = lief.ELF.parse(path)
+            parsed = lief.ELF.parse(str(path))
             assert parsed is not None
             assert parsed.get_section(".emtrace") is None
-            assert b"MGIC" not in Path(path).read_bytes()
-            run = subprocess.run([path], capture_output=True, timeout=5)
+            assert b"MGIC" not in path.read_bytes()
+            run = subprocess.run([str(path)], capture_output=True, timeout=5)
             assert run.returncode == 0, f"{path} does not run anymore"
-            check = subprocess.run(
-                [sys.executable, "-m", "emtrace", "check", path],
-                capture_output=True,
-                timeout=5,
-                env=env,
-            )
+            check = invoke_cli(["check", str(path)])
             assert check.returncode == 1, f"check passed on {path}"
 
 
@@ -721,84 +504,42 @@ CUSTOM_SECTION = ".emtsec"
 CUSTOM_SECTION_OUTPUT = "Custom section works: 7\nCustom section works: done\n"
 
 
-def _check_custom_section(example_binary: Path, raw_path: str, tmpdir: str) -> None:
+def _check_custom_section(example_binary: Path, raw_path: Path, tmpdir: Path) -> None:
     """Decodes *raw_path*, the output of *example_binary*, using ``--section-name``.
 
     The binary has to host its single magic, and all its records in `CUSTOM_SECTION`.
     """
-    pytest_dir = Path(__file__).parent
-    _, env = _parser_env()
-    emtrace_script = str(pytest_dir.parent / "parser/emtrace.py")
-
     # The default section name finds no `.emtrace` section here - and still
     # succeeds: load_format_info degrades to scanning the whole file for the
     # MGIC record when the named section is absent. Locks in that fallback.
-    default_export = subprocess.run(
-        [sys.executable, emtrace_script, "export", str(example_binary)],
-        capture_output=True,
-        timeout=30,
-        env=env,
-    )
+    default_export = invoke_cli(["export", str(example_binary)])
     assert default_export.returncode == 0, (
-        f"whole-file fallback export failed: {default_export.stderr.decode()}"
+        f"whole-file fallback export failed: {default_export.stderr_text}"
     )
 
-    fmt_json = os.path.join(tmpdir, "format.json")
-    try:
-        _ = subprocess.run(
-            [
-                sys.executable,
-                emtrace_script,
-                "export",
-                "--section-name",
-                CUSTOM_SECTION,
-                str(example_binary),
-                "--output",
-                fmt_json,
-            ],
-            capture_output=True,
-            check=True,
-            timeout=30,
-            env=env,
-        )
-    except subprocess.CalledProcessError as e:
-        pytest.fail(f"emtrace export failed: {e.stderr}", pytrace=False)
-
-    decoded = subprocess.run(
+    fmt_json = tmpdir / "format.json"
+    exported = invoke_cli(
         [
-            sys.executable,
-            emtrace_script,
-            "run",
-            fmt_json,
-            "--input",
-            "file://" + raw_path,
-        ],
-        capture_output=True,
-        check=True,
-        timeout=30,
-        env=env,
-    )
-    assert decoded.stdout.decode() == CUSTOM_SECTION_OUTPUT
-
-    # And the custom section passes conformance checking under its own name.
-    check = subprocess.run(
-        [
-            sys.executable,
-            emtrace_script,
-            "check",
+            "export",
             "--section-name",
             CUSTOM_SECTION,
             str(example_binary),
-        ],
-        capture_output=True,
-        timeout=30,
-        env=env,
+            "--output",
+            str(fmt_json),
+        ]
     )
-    assert check.returncode == 0, f"check failed: {check.stderr.decode()}"
+    assert exported.returncode == 0, f"emtrace export failed: {exported.stderr_text}"
+
+    decoded = invoke_cli(["run", str(fmt_json), "--input", f"file://{raw_path}"])
+    assert decoded.returncode == 0, f"emtrace run failed: {decoded.stderr_text}"
+    assert decoded.stdout_text == CUSTOM_SECTION_OUTPUT
+
+    # And the custom section passes conformance checking under its own name.
+    check = invoke_cli(["check", "--section-name", CUSTOM_SECTION, str(example_binary)])
+    assert check.returncode == 0, f"check failed: {check.stderr_text}"
 
 
-@pytest.mark.parametrize("profile", ["debug", "release"])
-def test_custom_section(profile: str):
+def test_custom_section(rust_case: Case) -> None:
     """Verifies `magic!`'s `.section` option end to end.
 
     ``test_section`` hosts its single magic with ``.section = ".emtsec"`` and passes
@@ -808,100 +549,48 @@ def test_custom_section(profile: str):
     drives the parser with ``--section-name`` instead, exercising that flag's
     non-default path.
     """
-    pytest_dir = Path(__file__).parent
-    rust_dir = pytest_dir.parent / "rust"
-
-    profile_dir = "release" if profile == "release" else "debug"
-    example_binary = rust_dir / "target" / profile_dir / "examples" / "test_section"
-
-    cmd = ["cargo", "run", "--example", "test_section"]
-    if profile == "release":
-        cmd.append("--release")
+    executable = require(rust_case)
+    process = run_executable(executable)
+    assert process.returncode == 0, f"example failed: {process.stderr.decode()}"
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        raw_path = os.path.join(tmpdir, "raw.bin")
-        with open(raw_path, "wb") as raw:
-            # Byte capture: the stream is binary, not text.
-            proc = subprocess.run(
-                cmd,
-                stdout=raw,
-                stderr=subprocess.PIPE,
-                timeout=120,
-                cwd=rust_dir,
-            )
-        assert proc.returncode == 0, f"example failed: {proc.stderr.decode()}"
-
-        _check_custom_section(example_binary, raw_path, tmpdir)
+        raw_path = Path(tmpdir) / "raw.bin"
+        _ = raw_path.write_bytes(process.stdout)
+        _check_custom_section(executable, raw_path, Path(tmpdir))
 
 
-@pytest.mark.parametrize("build_dir", C_BUILD_DIRS)
-def test_custom_section_cpp(build_dir: str):
+def test_custom_section_cpp(cpp_case: Case) -> None:
     """The C++ counterpart of `test_custom_section`.
 
     ``test_section_cpp`` overrides ``EMT_DEFAULT_SEC_ATTR`` so that the MGIC record and
     the records of all ``MTRACE`` calls land in ``.emtsec``. Like its Rust counterpart it
     is deliberately NOT in the generic executable lists.
     """
-    example_binary = Path(__file__).parent / build_dir / "examples/test_section_cpp"
-    if os.name == "nt":
-        example_binary = example_binary.with_suffix(".exe")
-    if not example_binary.exists():
-        pytest.skip(f"Executable {example_binary} not found. Make sure it is built.")
+    executable = require(cpp_case)
+    process = run_executable(executable)
+    assert process.returncode == 0, f"example failed: {process.stderr.decode()}"
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        raw_path = os.path.join(tmpdir, "raw.bin")
-        with open(raw_path, "wb") as raw:
-            proc = subprocess.run(
-                [str(example_binary)],
-                stdout=raw,
-                stderr=subprocess.PIPE,
-                timeout=30,
-            )
-        assert proc.returncode == 0, f"example failed: {proc.stderr.decode()}"
-
-        _check_custom_section(example_binary, raw_path, tmpdir)
+        raw_path = Path(tmpdir) / "raw.bin"
+        _ = raw_path.write_bytes(process.stdout)
+        _check_custom_section(executable, raw_path, Path(tmpdir))
 
 
-@pytest.mark.parametrize(
-    ("exe_rel", "tag"),
-    [
-        ("examples/test_packet_header", "c"),
-        ("examples/test_packet_header_cobs", "c"),
-        ("examples/test_packet_header_cpp", "cpp"),
-        ("examples/test_packet_header_cobs_cpp", "cpp"),
-    ],
-)
-def test_packet_header_modes_inspect_and_edit_on_real_binary(exe_rel: str, tag: str):
+def test_packet_header_modes_inspect_and_edit_on_real_binary(
+    packet_case: Case,
+) -> None:
     """End-to-end verification of packet headers on compiled C and C++ binaries.
 
     Checks `--packet-header always` / `never`, `--with-src-loc` ordering
     (source location before header), `emtrace inspect` showing `.emtmeta` +
     `PHDR`, and `nonload`/`strip` acting on `.emtmeta` alongside `.emtrace`.
     """
-    executable = Path(__file__).parent / EDIT_BUILD_DIR / exe_rel
-    if os.name == "nt":
-        executable = executable.with_suffix(".exe")
-    if not executable.exists():
-        pytest.skip(f"Executable {executable} not found. Make sure it is built.")
+    executable = require(packet_case)
+    tag = packet_case.impl
 
-    _, env = _parser_env()
-
-    always = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "emtrace",
-            "run",
-            str(executable),
-            "--packet-header",
-            "always",
-        ],
-        capture_output=True,
-        check=True,
-        timeout=10,
-        env=env,
-    )
-    assert always.stdout.decode() == (
+    always = invoke_cli(["run", str(executable), "--packet-header", "always"])
+    assert always.returncode == 0, f"emtrace run failed: {always.stderr_text}"
+    assert always.stdout_text == (
         f"[001 {tag}] literal {{not a placeholder}}\n"
         f"[002 {tag}] indexed: second=20, first=10\n"
         f"[003 {tag}] c-style: 99 ok\n"
@@ -910,22 +599,9 @@ def test_packet_header_modes_inspect_and_edit_on_real_binary(exe_rel: str, tag: 
         f"line2\n"
     )
 
-    never = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "emtrace",
-            "run",
-            str(executable),
-            "--packet-header",
-            "never",
-        ],
-        capture_output=True,
-        check=True,
-        timeout=10,
-        env=env,
-    )
-    assert never.stdout.decode() == (
+    never = invoke_cli(["run", str(executable), "--packet-header", "never"])
+    assert never.returncode == 0, f"emtrace run failed: {never.stderr_text}"
+    assert never.stdout_text == (
         "literal {not a placeholder}\n"
         "indexed: second=20, first=10\n"
         "c-style: 99 ok\n"
@@ -934,56 +610,23 @@ def test_packet_header_modes_inspect_and_edit_on_real_binary(exe_rel: str, tag: 
         "line2\n"
     )
 
-    src_loc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "emtrace",
-            "run",
-            str(executable),
-            "--with-src-loc",
-            "relative",
-        ],
-        capture_output=True,
-        check=True,
-        timeout=10,
-        env=env,
-    )
-    first_line = src_loc.stdout.decode().splitlines()[0]
+    src_loc = invoke_cli(["run", str(executable), "--with-src-loc", "relative"])
+    assert src_loc.returncode == 0, f"emtrace run failed: {src_loc.stderr_text}"
+    first_line = src_loc.stdout_text.splitlines()[0]
     assert f": [001 {tag}] literal {{not a placeholder}}" in first_line
 
-    inspect = subprocess.run(
-        [sys.executable, "-m", "emtrace", "inspect", str(executable)],
-        capture_output=True,
-        check=True,
-        timeout=10,
-        env=env,
-    )
-    inspect_out = inspect.stdout.decode()
+    inspect = invoke_cli(["inspect", str(executable)])
+    assert inspect.returncode == 0, f"emtrace inspect failed: {inspect.stderr_text}"
+    inspect_out = inspect.stdout_text
     assert "meta section:     .emtmeta" in inspect_out
     assert "PHDR×1" in inspect_out
     assert "flags 0x1 (packet header)" in inspect_out
 
-    import lief
-
     with tempfile.TemporaryDirectory() as tmpdir:
-        nonloaded = os.path.join(tmpdir, "nonloaded")
-        _ = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "emtrace",
-                "nonload",
-                str(executable),
-                "--output",
-                nonloaded,
-            ],
-            capture_output=True,
-            check=True,
-            timeout=10,
-            env=env,
-        )
-        parsed_nl = lief.ELF.parse(nonloaded)
+        nonloaded = Path(tmpdir) / "nonloaded"
+        result = invoke_cli(["nonload", str(executable), "--output", str(nonloaded)])
+        assert result.returncode == 0, f"emtrace nonload failed: {result.stderr_text}"
+        parsed_nl = lief.ELF.parse(str(nonloaded))
         assert parsed_nl is not None
         for sec_name in (".emtrace", ".emtmeta"):
             sec = parsed_nl.get_section(sec_name)
@@ -991,24 +634,40 @@ def test_packet_header_modes_inspect_and_edit_on_real_binary(exe_rel: str, tag: 
             assert not sec.has(lief.ELF.Section.FLAGS.ALLOC)
             assert int(sec.virtual_address) == 0
 
-        stripped = os.path.join(tmpdir, "stripped")
-        _ = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "emtrace",
-                "strip",
-                str(executable),
-                "--output",
-                stripped,
-            ],
-            capture_output=True,
-            check=True,
-            timeout=10,
-            env=env,
-        )
-        parsed_st = lief.ELF.parse(stripped)
+        stripped = Path(tmpdir) / "stripped"
+        result = invoke_cli(["strip", str(executable), "--output", str(stripped)])
+        assert result.returncode == 0, f"emtrace strip failed: {result.stderr_text}"
+        parsed_st = lief.ELF.parse(str(stripped))
         assert parsed_st is not None
         assert parsed_st.get_section(".emtrace") is None
         assert parsed_st.get_section(".emtmeta") is None
-        assert b"PHDR" not in Path(stripped).read_bytes()
+        assert b"PHDR" not in stripped.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("label", "command"),
+    [
+        ("module", [sys.executable, "-m", "emtrace", "version"]),
+        (
+            "script",
+            [
+                sys.executable,
+                str(Path(__file__).parent.parent / "parser/emtrace.py"),
+                "version",
+            ],
+        ),
+    ],
+)
+def test_cli_entry_points(label: str, command: list[str]) -> None:
+    """The in-process tests bypass these two entry points; smoke-test them."""
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        timeout=30,
+        env=parser_env(),
+    )
+    assert result.returncode == 0, (
+        f"{label} entry point failed:\nSTDOUT:\n{result.stdout.decode()}\n"
+        f"STDERR:\n{result.stderr.decode()}"
+    )
+    assert result.stdout

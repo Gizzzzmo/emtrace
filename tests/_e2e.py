@@ -1,0 +1,276 @@
+"""Helpers for the ``tests/test_emtrace.py`` end-to-end tests.
+
+The CLI is invoked in-process: starting a fresh Python interpreter for every
+``check``/``export``/``run`` call dominated the runtime of this suite. The
+target executables still run as subprocesses (that is what is being tested).
+"""
+
+from __future__ import annotations
+
+import functools
+import io
+import json
+import os
+import signal
+import subprocess
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import lief
+import pytest
+
+Impl = Literal["c", "cpp", "rust"]
+
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+
+_DEFAULT_C_BUILD_DIRS = [
+    TESTS_DIR / "../c/build/clang/rel",
+    TESTS_DIR / "../c/build/clang/dbg",
+    TESTS_DIR / "../c/build/clang/opt-dbg",
+]
+
+
+@dataclass(frozen=True)
+class Case:
+    """One (implementation, build directory, executable) test case."""
+
+    impl: Impl
+    executable: Path
+    ident: str
+
+
+@dataclass(frozen=True)
+class CliResult:
+    """Result of an in-process CLI invocation."""
+
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+
+    @property
+    def stdout_text(self) -> str:
+        return self.stdout.decode(errors="replace")
+
+    @property
+    def stderr_text(self) -> str:
+        return self.stderr.decode(errors="replace")
+
+
+def _resolve_cli_dir(value: str) -> Path:
+    return Path(value).expanduser().resolve()
+
+
+def _option_dirs(config: pytest.Config, option: str) -> list[Path]:
+    values = config.getoption(option) or []
+    return [_resolve_cli_dir(value) for value in values]
+
+
+def _env_dirs(name: str) -> list[Path] | None:
+    value = os.environ.get(name)
+    if not value:
+        return None
+    return [_resolve_cli_dir(part) for part in value.split(os.pathsep) if part]
+
+
+def _load_build_dirs_json() -> list[Path] | None:
+    """Build dirs from build_dirs.json if present (paths relative to tests/)."""
+    build_dir_file = TESTS_DIR / "build_dirs.json"
+    if not build_dir_file.is_file():
+        return None
+
+    try:
+        loaded = json.loads(build_dir_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise pytest.UsageError(f"invalid {build_dir_file}: {exc}") from exc
+
+    if not isinstance(loaded, list) or not all(isinstance(x, str) for x in loaded):
+        raise pytest.UsageError(
+            f"invalid {build_dir_file}: expected a JSON array of strings"
+        )
+    return [TESTS_DIR / value for value in loaded]
+
+
+def c_build_dirs(config: pytest.Config) -> list[Path]:
+    """The configured C/C++ build directories (explicit list, no discovery)."""
+    explicit = _option_dirs(config, "c_build_dir")
+    if explicit:
+        return explicit
+
+    env_dirs = _env_dirs("EMTRACE_C_BUILD_DIRS")
+    if env_dirs is not None:
+        return env_dirs
+
+    json_dirs = _load_build_dirs_json()
+    if json_dirs is not None:
+        return json_dirs
+
+    return list(_DEFAULT_C_BUILD_DIRS)
+
+
+def rust_build_dirs(config: pytest.Config) -> list[Path]:
+    """The directories containing the Rust example binaries."""
+    explicit = _option_dirs(config, "rust_build_dir")
+    if explicit:
+        return explicit
+
+    env_dirs = _env_dirs("EMTRACE_RUST_BUILD_DIRS")
+    if env_dirs is not None:
+        return env_dirs
+
+    cargo_target_dir = os.environ.get("CARGO_TARGET_DIR")
+    if cargo_target_dir:
+        target = Path(cargo_target_dir).expanduser()
+        if not target.is_absolute():
+            # `just cargo ...` runs with rust/ as its working directory.
+            target = REPO_ROOT / "rust" / target
+        return [target / "debug/examples", target / "release/examples"]
+
+    return [
+        REPO_ROOT / "rust/target/debug/examples",
+        REPO_ROOT / "rust/target/release/examples",
+    ]
+
+
+def edit_build_dir(config: pytest.Config) -> Path | None:
+    """The one build directory used by the binary-editing tests."""
+    dirs = c_build_dirs(config)
+    for directory in dirs:
+        if (directory / "examples/test_basic").is_file():
+            return directory
+    return dirs[0] if dirs else None
+
+
+def _build_label(impl: Impl, build_dir: Path) -> str:
+    resolved = build_dir.resolve()
+    if impl == "rust":
+        # Rust build dirs point at <target>/<profile>/examples.
+        if resolved.name == "examples":
+            return resolved.parent.name
+        return resolved.as_posix()
+
+    try:
+        return resolved.relative_to((REPO_ROOT / "c/build").resolve()).as_posix()
+    except ValueError:
+        try:
+            return resolved.relative_to(REPO_ROOT).as_posix()
+        except ValueError:
+            return resolved.as_posix()
+
+
+def build_cases(
+    impl: Impl,
+    build_dirs: list[Path],
+    executables: list[str],
+) -> list[Case]:
+    """Create test cases for *executables* relative to each of *build_dirs*.
+
+    C/C++ executables are relative to the CMake build directory
+    (``examples/test_basic``); Rust executables are relative to the directory
+    that contains them (``rust/target/debug/examples/test_basic``).
+    """
+    cases: list[Case] = []
+    for build_dir in build_dirs:
+        label = _build_label(impl, build_dir)
+        for executable in executables:
+            path = (build_dir / executable).resolve()
+            if os.name == "nt":
+                path = path.with_name(path.name + ".exe")
+            cases.append(
+                Case(
+                    impl=impl,
+                    executable=path,
+                    ident=f"{impl}:{label}/{executable}",
+                )
+            )
+    return cases
+
+
+def parameterize(metafunc: pytest.Metafunc, name: str, cases: list[Case]) -> None:
+    """Parametrize *name* with *cases*, tagging each with its implementation."""
+    metafunc.parametrize(
+        name,
+        [
+            pytest.param(case, id=case.ident, marks=getattr(pytest.mark, case.impl))
+            for case in cases
+        ],
+    )
+
+
+def require(case: Case) -> Path:
+    """Return the case's executable, or skip when it has not been built."""
+    if not case.executable.is_file():
+        pytest.skip(
+            f"Executable {case.executable} not found. Make sure it is built "
+            "(see `just build_all`)."
+        )
+    return case.executable
+
+
+def invoke_cli(args: list[str]) -> CliResult:
+    """Run the emtrace CLI in-process and capture its stdout/stderr."""
+    from emtrace.cli.main import main
+
+    stdout = io.BytesIO()
+    stderr = io.BytesIO()
+    stdout_wrapper = io.TextIOWrapper(stdout, encoding="utf-8", write_through=True)
+    stderr_wrapper = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
+
+    # run_cmd sets SIGPIPE to SIG_DFL for CLI use; restore pytest's handler.
+    previous_sigpipe = None
+    if os.name == "posix":
+        previous_sigpipe = signal.getsignal(signal.SIGPIPE)
+
+    try:
+        with redirect_stdout(stdout_wrapper), redirect_stderr(stderr_wrapper):
+            returncode = main(args)
+    finally:
+        if previous_sigpipe is not None:
+            _ = signal.signal(signal.SIGPIPE, previous_sigpipe)
+        stdout_wrapper.flush()
+        stderr_wrapper.flush()
+        _ = stdout_wrapper.detach()
+        _ = stderr_wrapper.detach()
+
+    return CliResult(
+        returncode=returncode,
+        stdout=stdout.getvalue(),
+        stderr=stderr.getvalue(),
+    )
+
+
+@functools.cache
+def run_executable(executable: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run a traced executable once per test worker and cache its output."""
+    return subprocess.run(
+        [str(executable)],
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
+@functools.cache
+def section_bytes(executable: Path, section_name: str) -> bytes | None:
+    """Read a section from *executable* once per test worker."""
+    parsed = cast("Any", lief.parse(str(executable)))
+    if parsed is None:
+        return None
+    section = parsed.get_section(section_name)
+    if section is None:
+        return None
+    return bytes(section.content).rstrip(b"\x00")
+
+
+def parser_env() -> dict[str, str]:
+    """Subprocess environment with both parser packages on PYTHONPATH."""
+    paths = [
+        str(REPO_ROOT / "parser/emtrace"),
+        str(REPO_ROOT / "parser/emtrace-core"),
+    ]
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(paths + ([existing] if existing else []))
+    return env

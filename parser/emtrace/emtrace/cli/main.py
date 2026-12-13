@@ -13,7 +13,8 @@ One entry point with subcommands:
 from __future__ import annotations
 
 import sys
-from argparse import ArgumentParser, _SubParsersAction, RawTextHelpFormatter
+from argparse import ArgumentParser, RawTextHelpFormatter, _SubParsersAction
+from collections.abc import Sequence
 
 from emtrace_core.section.records import DEFAULT_META_SECTION
 
@@ -446,10 +447,10 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     # Everything after the first '--' is not meant for this script but for the
     # binary that `run` will execute.
-    argv = sys.argv[1:]
+    argv = list(sys.argv[1:] if argv is None else argv)
     if "--" in argv:
         sep = argv.index("--")
         parser_args, run_args = argv[:sep], argv[sep + 1 :]

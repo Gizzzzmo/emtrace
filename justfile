@@ -81,7 +81,9 @@ fuzz *ARGS:
     cd parser/emtrace-core && HYPOTHESIS_PROFILE=fuzz pytest -n auto tests/test_fuzz.py {{ARGS}}
     cd parser/emtrace && HYPOTHESIS_PROFILE=fuzz pytest -n auto tests/test_fuzz_real_sections.py {{ARGS}}
 
-eetest *ARGS: (pytest "-rs" "-n" "auto" ARGS)
+eetest *ARGS: (pytest "-rs" "-n" "auto" ARGS "tests/test_emtrace.py")
+
+test_publish_headers *ARGS: (pytest ARGS "tests/test_publish_headers.py")
 
 # Build and run the cross-language interop demos (rust/examples/interop_*,
 # c/examples/interop_*): the executable owning the entry point always hosts the
@@ -156,7 +158,7 @@ preproc FILE:
 alias pp := preproc
 
 [parallel]
-test: (cargo "test" "--" "--nocapture") (ctest "--preset" "dbg") (ctest "--preset" "rel") (ctest "--preset" "opt-dbg") eetest test_parser
+test: (cargo "test" "--" "--nocapture") (ctest "--preset" "dbg") (ctest "--preset" "rel") (ctest "--preset" "opt-dbg") eetest test_parser test_publish_headers
 
 [parallel]
 format: (ruff "format" ".") (cargo "fmt") (clang-format "-i") alejandra mdformat (gersemi "-i")
