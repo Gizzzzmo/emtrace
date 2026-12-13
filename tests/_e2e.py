@@ -27,9 +27,9 @@ TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 
 _DEFAULT_C_BUILD_DIRS = [
-    TESTS_DIR / "../c/build/clang/rel",
-    TESTS_DIR / "../c/build/clang/dbg",
-    TESTS_DIR / "../c/build/clang/opt-dbg",
+    TESTS_DIR / "../c/build/HEAD/nix_clang/rel",
+    TESTS_DIR / "../c/build/HEAD/nix_clang/dbg",
+    TESTS_DIR / "../c/build/HEAD/nix_clang/opt-dbg",
 ]
 
 

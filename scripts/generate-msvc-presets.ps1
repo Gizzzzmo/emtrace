@@ -7,11 +7,11 @@
     Locates installed Visual Studio and Visual Studio Build Tools instances that include C++ tools
     (via vswhere.exe, standard installation paths, and optional -CustomInstallations), runs each
     architecture's vcvars script to capture the build environment, and writes a CMake presets JSON
-    file (default: MSVCEnvironments.json in the current working directory) containing hidden
+    file (default: msvc_environments.json in the current working directory) containing hidden
     configurePresets that project presets can inherit from.
 
 .PARAMETER OutputPath
-    Path to the generated CMake presets JSON file. Defaults to .\MSVCEnvironments.json.
+    Path to the generated CMake presets JSON file. Defaults to .\msvc_environments.json.
 
 .PARAMETER Architecture
     One or more target architectures: x86, x64, arm, arm64, x86_amd64, x86_arm, x86_arm64,
@@ -20,20 +20,55 @@
 .PARAMETER CustomInstallations
     Optional custom Visual Studio / Build Tools paths in "name=path" format.
 
+.PARAMETER ToolchainPath
+    Path to the generated toolchain fragment. Defaults to msvc.json next to OutputPath.
+
+.PARAMETER WrapperPath
+    Path to the user-editable msvc.cc.json wrapper. Defaults to the parent directory of
+    OutputPath.
+
+.PARAMETER Preset
+    Name of the generated MSVC environment preset to base the cc profile on.
+
+.PARAMETER Interactive
+    Ask which generated environment preset to base the cc profile on.
+
+.PARAMETER NoCcProfile
+    Do not generate a cc profile.
+
 .PARAMETER List
     List all detected Visual Studio / Build Tools installations with C++ tools and exit without
     generating a presets file.
 #>
 
 param(
-    [string]$OutputPath = (Join-Path (Get-Location).Path "MSVCEnvironments.json"),
+    [string]$OutputPath = (Join-Path (Get-Location).Path "msvc_environments.json"),
     [ValidateSet('x86', 'x64', 'arm', 'arm64', 'x86_amd64', 'x86_arm', 'x86_arm64', 'amd64_x86', 'amd64_arm', 'amd64_arm64')]
     [string[]]$Architecture = @(),
     [string[]]$CustomInstallations = @(),
+    [string]$ToolchainPath = "",
+    [string]$WrapperPath = "",
+    [string]$Preset = "",
+    [switch]$Interactive,
+    [switch]$NoCcProfile,
     [switch]$List
 )
 
 $ErrorActionPreference = "Stop"
+$outputDirectory = Split-Path -Parent $OutputPath
+if (-not $outputDirectory) {
+    $outputDirectory = "."
+}
+$profilesDirectory = Split-Path -Parent $outputDirectory
+if (-not $profilesDirectory) {
+    $profilesDirectory = "."
+}
+if (-not $ToolchainPath) {
+    $ToolchainPath = Join-Path $outputDirectory "msvc.json"
+}
+if (-not $WrapperPath) {
+    $WrapperPath = Join-Path $profilesDirectory "msvc.cc.json"
+}
 
 function Test-VSInstallation {
     param([string]$Path)
@@ -247,6 +282,7 @@ function Get-PresetName {
 }
 
 $allPresets = @()
+$presetChoices = @()
 foreach ($install in $installations) {
     Write-Host "Processing: $($install.displayName)"
     $capturedAny = $false
@@ -265,11 +301,19 @@ foreach ($install in $installations) {
             continue
         }
         $presetName = Get-PresetName -DisplayName $install.displayName -Arch $arch
+        $description = "Auto-generated MSVC environment for $($install.displayName) ($arch)"
         $allPresets += [ordered]@{
             name        = $presetName
             hidden      = $true
-            description = "Auto-generated MSVC environment for $($install.displayName) ($arch)"
+            description = $description
             environment = $envMap
+        }
+        $presetChoices += [PSCustomObject]@{
+            Name        = $presetName
+            Arch        = $arch
+            Version     = $install.installationVersion
+            DisplayName = $install.displayName
+            Description = $description
         }
         Write-Host "  + $presetName"
         $capturedAny = $true
@@ -283,11 +327,19 @@ foreach ($install in $installations) {
             $envMap = Get-VCVarsEnvironment -VCVarsPath $vcvarsall
             if ($envMap) {
                 $presetName = Get-PresetName -DisplayName $install.displayName -Arch "generic"
+                $description = "Auto-generated MSVC environment for $($install.displayName)"
                 $allPresets += [ordered]@{
                     name        = $presetName
                     hidden      = $true
-                    description = "Auto-generated MSVC environment for $($install.displayName)"
+                    description = $description
                     environment = $envMap
+                }
+                $presetChoices += [PSCustomObject]@{
+                    Name        = $presetName
+                    Arch        = "generic"
+                    Version     = $install.installationVersion
+                    DisplayName = $install.displayName
+                    Description = $description
                 }
                 Write-Host "  + $presetName"
             }
@@ -300,9 +352,50 @@ if ($allPresets.Count -eq 0) {
     exit 1
 }
 
-$outDir = Split-Path -Parent $OutputPath
-if ($outDir -and -not (Test-Path $outDir)) {
-    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+$selectedPreset = $null
+if ($Preset) {
+    $selectedPreset = $presetChoices | Where-Object { $_.Name -eq $Preset } | Select-Object -First 1
+    if (-not $selectedPreset) {
+        $available = ($presetChoices | ForEach-Object { $_.Name }) -join ", "
+        Write-Error "MSVC preset '$Preset' was not generated. Available: $available"
+        exit 1
+    }
+}
+elseif ($Interactive) {
+    Write-Host ""
+    Write-Host "Available MSVC environment presets:"
+    for ($i = 0; $i -lt $presetChoices.Count; $i++) {
+        Write-Host ("  {0,2}) {1}" -f ($i + 1), $presetChoices[$i].Name)
+        Write-Host ("      {0}" -f $presetChoices[$i].Description)
+    }
+    $answer = Read-Host "Select preset [1]"
+    if (-not $answer) {
+        $answer = "1"
+    }
+    $index = 0
+    if (-not ([int]::TryParse($answer, [ref]$index)) -or $index -lt 1 -or $index -gt $presetChoices.Count) {
+        Write-Error "Invalid selection '$answer'."
+        exit 1
+    }
+    $selectedPreset = $presetChoices[$index - 1]
+}
+else {
+    $selectedPreset = $presetChoices | Where-Object { $_.Arch -eq "x64" } | Select-Object -First 1
+    if (-not $selectedPreset) {
+        $selectedPreset = $presetChoices | Where-Object { $_.Arch -eq "generic" } | Select-Object -First 1
+    }
+    if (-not $selectedPreset) {
+        $selectedPreset = $presetChoices | Select-Object -First 1
+    }
+}
+
+if (-not $selectedPreset) {
+    Write-Error "No MSVC environment preset selected."
+    exit 1
+}
+
+if (-not (Test-Path $outputDirectory)) {
+    New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 }
 
 $presetDoc = [ordered]@{
@@ -311,3 +404,62 @@ $presetDoc = [ordered]@{
 }
 $presetDoc | ConvertTo-Json -Depth 10 | Out-File -FilePath $OutputPath -Encoding UTF8
 Write-Host "Wrote $($allPresets.Count) preset(s) to $OutputPath"
+
+$toolchainDirectory = Split-Path -Parent $ToolchainPath
+if ($toolchainDirectory -and -not (Test-Path $toolchainDirectory)) {
+    New-Item -ItemType Directory -Path $toolchainDirectory -Force | Out-Null
+}
+
+$outputFullPath = [System.IO.Path]::GetFullPath($OutputPath)
+$toolchainFullPath = [System.IO.Path]::GetFullPath($ToolchainPath)
+if ([System.IO.Path]::GetDirectoryName($outputFullPath) -eq [System.IO.Path]::GetDirectoryName($toolchainFullPath)) {
+    $environmentsInclude = [System.IO.Path]::GetFileName($outputFullPath)
+}
+else {
+    $environmentsInclude = $outputFullPath -replace '\\', '/'
+}
+
+$toolchainDoc = [ordered]@{
+    version          = 8
+    include          = @($environmentsInclude)
+    configurePresets = @(
+        [ordered]@{
+            name           = "cc_toolchain"
+            hidden         = $true
+            inherits       = @($selectedPreset.Name)
+            cacheVariables = [ordered]@{
+                CMAKE_C_COMPILER   = "cl"
+                CMAKE_CXX_COMPILER = "cl"
+            }
+        }
+    )
+}
+$toolchainDoc | ConvertTo-Json -Depth 10 | Out-File -FilePath $ToolchainPath -Encoding UTF8
+Write-Host "Wrote MSVC toolchain (based on '$($selectedPreset.Name)') to $ToolchainPath"
+
+if (-not $NoCcProfile) {
+    if (-not (Test-Path $WrapperPath)) {
+        $wrapperDirectory = Split-Path -Parent $WrapperPath
+        if ($wrapperDirectory -and -not (Test-Path $wrapperDirectory)) {
+            New-Item -ItemType Directory -Path $wrapperDirectory -Force | Out-Null
+        }
+        $wrapperDoc = [ordered]@{
+            '$schema'        = "https://cmake.org/cmake/help/v3.28/_downloads/3e2d73bff478d88a7de0de736ba5e361/schema.json"
+            version          = 8
+            include          = @("common.json", "generated/msvc.json")
+            configurePresets = @(
+                [ordered]@{
+                    name      = "cc"
+                    hidden    = $true
+                    inherits  = @("msvc-flags", "cc_toolchain")
+                    binaryDir = 'build/@BUILD_DIR@/msvc/${presetName}'
+                }
+            )
+        }
+        $wrapperDoc | ConvertTo-Json -Depth 10 | Out-File -FilePath $WrapperPath -Encoding UTF8
+        Write-Host "Wrote default MSVC wrapper to $WrapperPath"
+    }
+    else {
+        Write-Host "Keeping existing MSVC wrapper at $WrapperPath"
+    }
+}

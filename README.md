@@ -44,8 +44,7 @@ The binary format itself that these commands analyze is specified
 
 The library currently consists of a single header. Simply download it from
 [the latest release](https://github.com/Gizzzzmo/emtrace/releases/tag/c_v0.5.0)
-, and include it (works out of the gate with gcc, and clang). On MSVC, compile
-as C11 or later (`/std:c11` or newer) so that the records can be aligned.
+, and include it (works out of the gate with gcc, and clang).
 
 ```c
 #include <emtrace/emtrace.h>
@@ -115,11 +114,6 @@ auto main() -> int {
     MTRACELN("{} + {} = {}", a, b, a + b);
 }
 ```
-
-With MSVC, the dedicated header additionally requires the conforming
-preprocessor (`/Zc:preprocessor`); the traditional one mis-expands its variadic
-macros. Passing `/Zc:__cplusplus` as well makes `__cplusplus` reflect the
-selected language version, which the header and most user code expect.
 
 ### Postprocessing Executables
 

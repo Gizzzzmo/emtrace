@@ -80,6 +80,74 @@
           pyproject = true;
           nativeBuildInputs = parser-nativeBuildInputs;
         };
+        nixClangToolchain = pkgs.writeText "nix_clang.json" ''
+          {
+              "version": 8,
+              "configurePresets": [
+                  {
+                      "name": "cc_toolchain",
+                      "hidden": true,
+                      "cacheVariables": {
+                          "CMAKE_C_COMPILER": "${pkgs.llvmPackages_22.clang}/bin/clang",
+                          "CMAKE_CXX_COMPILER": "${pkgs.llvmPackages_22.clang}/bin/clang++"
+                      }
+                  }
+              ]
+          }
+        '';
+        nixClangWrapper = pkgs.writeText "nix_clang.cc.json" ''
+          {
+              "$schema": "https://cmake.org/cmake/help/v3.28/_downloads/3e2d73bff478d88a7de0de736ba5e361/schema.json",
+              "version": 8,
+              "include": ["common.json", "generated/nix_clang.json"],
+              "configurePresets": [
+                  {
+                      "name": "cc",
+                      "hidden": true,
+                      "inherits": ["gnu-flags", "cc_toolchain"],
+                      "binaryDir": "build/@BUILD_DIR@/nix_clang/''${presetName}",
+                      "cacheVariables": {
+                          "CMAKE_C_FLAGS": "-fdiagnostics-color=always",
+                          "CMAKE_CXX_FLAGS": "-fdiagnostics-color=always"
+                      }
+                  }
+              ]
+          }
+        '';
+        nixGccToolchain = pkgs.writeText "nix_gcc.json" ''
+          {
+              "version": 8,
+              "configurePresets": [
+                  {
+                      "name": "cc_toolchain",
+                      "hidden": true,
+                      "cacheVariables": {
+                          "CMAKE_C_COMPILER": "${pkgs.stdenv.cc}/bin/gcc",
+                          "CMAKE_CXX_COMPILER": "${pkgs.stdenv.cc}/bin/g++"
+                      }
+                  }
+              ]
+          }
+        '';
+        nixGccWrapper = pkgs.writeText "nix_gcc.cc.json" ''
+          {
+              "$schema": "https://cmake.org/cmake/help/v3.28/_downloads/3e2d73bff478d88a7de0de736ba5e361/schema.json",
+              "version": 8,
+              "include": ["common.json", "generated/nix_gcc.json"],
+              "configurePresets": [
+                  {
+                      "name": "cc",
+                      "hidden": true,
+                      "inherits": ["gnu-flags", "cc_toolchain"],
+                      "binaryDir": "build/@BUILD_DIR@/nix_gcc/''${presetName}",
+                      "cacheVariables": {
+                          "CMAKE_C_FLAGS": "-fdiagnostics-color=always",
+                          "CMAKE_CXX_FLAGS": "-fdiagnostics-color=always"
+                      }
+                  }
+              ]
+          }
+        '';
       in
         with pkgs; {
           devShells.default = mkShell {
@@ -89,9 +157,21 @@
             propagatedBuildInputs = parser-propagatedbuildInputs;
             inherit packages;
             shellHook = ''
-              mkdir -p "$PWD/.nix-bin"
-              ln -sf "${llvmPackages_22.clang-unwrapped}/bin/clang" "$PWD/.nix-bin/clang-unwrapped"
-              export PATH="$PWD/.nix-bin:$PATH"
+              repo_root="$PWD"
+              if command -v git >/dev/null 2>&1; then
+                repo_root="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
+              fi
+              mkdir -p "$repo_root/.nix-bin" "$repo_root/c/profiles" "$repo_root/c/profiles/generated"
+              ln -sf "${llvmPackages_22.clang-unwrapped}/bin/clang" "$repo_root/.nix-bin/clang-unwrapped"
+              export PATH="$repo_root/.nix-bin:$PATH"
+              install -D -m 644 ${nixClangToolchain} "$repo_root/c/profiles/generated/nix_clang.json"
+              install -D -m 644 ${nixGccToolchain} "$repo_root/c/profiles/generated/nix_gcc.json"
+              if [ ! -e "$repo_root/c/profiles/nix_clang.cc.json" ]; then
+                install -m 644 ${nixClangWrapper} "$repo_root/c/profiles/nix_clang.cc.json"
+              fi
+              if [ ! -e "$repo_root/c/profiles/nix_gcc.cc.json" ]; then
+                install -m 644 ${nixGccWrapper} "$repo_root/c/profiles/nix_gcc.cc.json"
+              fi
             '';
           };
 

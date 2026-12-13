@@ -4,6 +4,10 @@
 
 - **CMake configure**: `just conf <preset>`
 - **CMake configure all**: `just conf_all`
+- **Switch CMake profile**: `just switch <profile> [<type>]` (lists profiles
+  without arguments); also refreshes `c/build/HEAD`, a link (junction on
+  Windows) to the build root of the current branch, or commit when HEAD is
+  detached
 - **CMake build**: `just cb <preset>`
 - **Rust build**: `just cargo build`
 - **Build all**: `just build_all`

@@ -8,14 +8,20 @@ CP := 'cmake -E copy'
 SWITCH_PROFILE := 'cmake -P c/scripts/switch-profile.cmake'
 DEFAULT_PRESET := x'${DEFAULT_PRESET:-dbg}'
 
+GEN_DIR := 'c/profiles/generated'
 SAMPLE_PROFILES := if os() == "windows" {"c/profiles/CMakeProfilesSampleWindows.json"} else {"c/profiles/CMakeProfilesSample.json"}
+SAMPLE_CC_PROFILE := if os() == "windows" {"c/profiles/cc_windows.json.sample"} else {"c/profiles/cc.json.sample"}
+
+_mkdir := shell("cmake -E make_directory " + GEN_DIR)
+
+_0 := shell(CAT + ' c/profiles/cc.json || ' + CP + ' ' + SAMPLE_CC_PROFILE + ' c/profiles/cc.json')
 
 _1 := shell(CAT + ' c/profiles/CMakeProfiles.json || ' + CP + ' ' + SAMPLE_PROFILES + ' c/profiles/CMakeProfiles.json')
 
-current_preset := shell(CAT + ' c/profiles/.current_preset || ' + ECHO_NNL + ' ' + DEFAULT_PRESET)
+current_preset := shell(CAT + ' ' + GEN_DIR + '/.current_preset || ' + ECHO_NNL + ' ' + DEFAULT_PRESET)
 current_build_dir := shell(CAT + ' c/build/.build_dir || ' + ECHO + ' build')
 
-_2 := shell(ECHO_NNL + ' ' + current_preset + ' > c/profiles/.current_preset')
+_2 := shell(ECHO_NNL + ' ' + current_preset + ' > ' + GEN_DIR + '/.current_preset')
 
 justfile_dir := if os() == "windows" { shell("cygpath -u '" + justfile_directory() + "'") } else { justfile_directory() }
 
@@ -133,12 +139,12 @@ cargo-clippy *ARGS: (cargo "clippy" "--" "--remap-path-prefix src/=$(pwd)/src/" 
 alias clippy := cargo-clippy
 
 configure PRESET=current_preset: (cmake "--preset" PRESET)
-    @{{ECHO_NNL}} {{PRESET}} > c/profiles/.current_preset
+    @{{ECHO_NNL}} {{PRESET}} > {{GEN_DIR}}/.current_preset
     
 alias conf := configure
 
 cbuild PRESET=current_preset: (cmake "--build" "--preset" PRESET)
-    @{{ECHO_NNL}} {{PRESET}} > c/profiles/.current_preset
+    @{{ECHO_NNL}} {{PRESET}} > {{GEN_DIR}}/.current_preset
 
 alias cb := cbuild
 
@@ -182,6 +188,11 @@ switch PROFILE TYPE='':
 
 list:
     @{{SWITCH_PROFILE}}
+
+[windows]
+init-msvc:
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-msvc-presets.ps1 \
+        -OutputPath c/profiles/generated/msvc_environments.json -Interactive
 
 # Tag and push <TAG_PREFIX><version>, with <version> read from VERSION_FILE
 # Details see ./scripts/pre_release.py

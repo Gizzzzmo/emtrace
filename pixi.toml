@@ -19,3 +19,6 @@ llvm-tools = ">=17.0.3,<18"
 
 [pypi-dependencies]
 lief = ">=1.0.0, <2"
+
+[target.win.activation]
+scripts = ["scripts/activate-pixi.bat"]

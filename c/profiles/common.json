@@ -9,14 +9,12 @@
             "hidden": true,
             "cacheVariables": {
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-                "CMAKE_C_FLAGS": "/Zc:preprocessor",
-                "CMAKE_CXX_FLAGS": "/Zc:preprocessor /Zc:__cplusplus",
-                "CMAKE_C_FLAGS_DEBUG": "/Od /Zi",
-                "CMAKE_CXX_FLAGS_DEBUG": "/Od /Zi",
-                "CMAKE_C_FLAGS_RELEASE": "/O2",
-                "CMAKE_CXX_FLAGS_RELEASE": "/O2",
-                "CMAKE_C_FLAGS_RELWITHDEBINFO": "/O2 /Zi",
-                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/O2 /Zi"
+                "CMAKE_C_FLAGS_DEBUG": "/Zc:preprocessor /Od /Zi",
+                "CMAKE_CXX_FLAGS_DEBUG": "/Zc:preprocessor /Zc:__cplusplus /Od /Zi",
+                "CMAKE_C_FLAGS_RELEASE": "/Zc:preprocessor /O2",
+                "CMAKE_CXX_FLAGS_RELEASE": "/Zc:preprocessor /Zc:__cplusplus /O2",
+                "CMAKE_C_FLAGS_RELWITHDEBINFO": "/Zc:preprocessor /O2 /Zi",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/Zc:preprocessor /Zc:__cplusplus /O2 /Zi"
             }
         },
         {
@@ -28,8 +26,8 @@
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_C_FLAGS_DEBUG": "-gdwarf -O0",
                 "CMAKE_CXX_FLAGS_DEBUG": "-gdwarf -O0",
-                "CMAKE_C_FLAGS_RELEASE": "-gdwarf -O3",
-                "CMAKE_CXX_FLAGS_RELEASE": "-gdwarf -O3",
+                "CMAKE_C_FLAGS_RELEASE": "-O3",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3",
                 "CMAKE_C_FLAGS_RELWITHDEBINFO": "-gdwarf -O3",
                 "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-gdwarf -O3"
             }
@@ -43,8 +41,8 @@
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_C_FLAGS_DEBUG": "-ggdb -O0 -fsanitize=undefined",
                 "CMAKE_CXX_FLAGS_DEBUG": "-ggdb -O0 -fsanitize=undefined",
-                "CMAKE_C_FLAGS_RELEASE": "-ggdb -O3",
-                "CMAKE_CXX_FLAGS_RELEASE": "-ggdb -O3",
+                "CMAKE_C_FLAGS_RELEASE": "-O3",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3",
                 "CMAKE_C_FLAGS_RELWITHDEBINFO": "-ggdb -O3 -fsanitize=undefined",
                 "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-ggdb -O3 -fsanitize=undefined"
             }
