@@ -6,7 +6,7 @@
 #ifdef EMTRACE_COMMON
 #if (defined(EMTRACE_VERSION_MAJOR) && EMTRACE_VERSION_MAJOR != 0) ||                              \
     (defined(EMTRACE_VERSION_MINOR) && EMTRACE_VERSION_MINOR != 6) ||                              \
-    (defined(EMTRACE_VERSION_PATCH) && EMTRACE_VERSION_PATCH != 0)
+    (defined(EMTRACE_VERSION_PATCH) && EMTRACE_VERSION_PATCH != 1)
 #error                                                                                             \
     "version mismatch between this header and another previously included one (probably C++ variant emtrace.hpp)"
 #endif
@@ -14,7 +14,7 @@
 #define EMTRACE_COMMON
 #define EMTRACE_VERSION_MAJOR 0
 #define EMTRACE_VERSION_MINOR 6
-#define EMTRACE_VERSION_PATCH 0
+#define EMTRACE_VERSION_PATCH 1
 
 // NOLINTBEGIN(modernize-*,bugprone-casting-through-void)
 
