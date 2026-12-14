@@ -630,8 +630,8 @@ static inline void emt_serialize_varint(
     void emt_default_finish(const void* info, emt_size_t total_size, void* extra_arg) {            \
         (void) extra_arg; /* unused */                                                             \
         emt_cobs_finalize(&emt_cobs_state, emt_out_file_wrapper, (fp));                            \
-        EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
         emt_record_in_flight = 0;                                                                  \
+        EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic =                                                        \
         EMT_MAGIC_FLAGS(encoding, emt_ptr_len_, emt_alignment_power, emt_ptr_encoding, flags)
@@ -655,8 +655,8 @@ static inline void emt_serialize_varint(
         (void) info;                                                                               \
         (void) total_size;                                                                         \
         (void) extra_arg; /* unused */                                                             \
-        EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
         emt_record_in_flight = 0;                                                                  \
+        EMT_FUNLOCK_FILE(info, total_size, (fp));                                                  \
     }                                                                                              \
     attrs emt_magic_t g_emt_default_magic = EMT_MAGIC_FLAGS(                                       \
         EMT_ENCODING_NONE, emt_ptr_len_, emt_alignment_power, emt_ptr_encoding, flags              \
@@ -672,9 +672,9 @@ static inline void emt_serialize_varint(
     };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         emt_cobs_init(&emt_cobs_state);                                                            \
         emt_out_file("", 1, (fp));                                                                 \
     }                                                                                              \
@@ -691,9 +691,9 @@ static inline void emt_serialize_varint(
         emt_alignment_power = (alignment_power)                                                    \
     };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         emt_cobs_init(&emt_cobs_state);                                                            \
         emt_out_file("", 1, (fp));                                                                 \
         EMT_PACKET_HEADER_F_IMPL(                                                                  \
@@ -729,9 +729,9 @@ static inline void emt_serialize_varint(
     };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) extra_arg; /* unused */                                                             \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         emt_cobs_init(&emt_cobs_state);                                                            \
     }                                                                                              \
     EMT_FILE_COBS_TAIL(attrs, EMT_ENCODING_COBS, fp, 0)
@@ -747,9 +747,9 @@ static inline void emt_serialize_varint(
         emt_alignment_power = alignment_power                                                      \
     };                                                                                             \
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         emt_cobs_init(&emt_cobs_state);                                                            \
         EMT_PACKET_HEADER_F_IMPL(                                                                  \
             meta_attrs, formatter, emt_default_out, extra_arg, fmt,                                \
@@ -785,9 +785,9 @@ static inline void emt_serialize_varint(
         (void) info;                                                                               \
         (void) total_size;                                                                         \
         (void) extra_arg; /* unused */                                                             \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
     }                                                                                              \
     EMT_FILE_RAW_TAIL(attrs, fp, 0)
 
@@ -803,9 +803,9 @@ static inline void emt_serialize_varint(
     void emt_default_begin(const void* info, emt_size_t total_size, void* extra_arg) {             \
         (void) info;                                                                               \
         (void) total_size;                                                                         \
+        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         assert(!emt_record_in_flight && "emtrace: nested or concurrent trace record in flight");   \
         emt_record_in_flight = 1;                                                                  \
-        EMT_FLOCK_FILE(info, total_size, (fp));                                                    \
         EMT_PACKET_HEADER_F_IMPL(                                                                  \
             meta_attrs, formatter, emt_default_out, extra_arg, fmt,                                \
             a0 EMT_NORM_TAIL(EMT_ARG_##__VA_ARGS__, EMT_END)                                       \
