@@ -300,7 +300,7 @@ def main(argv: list[str] | None = None) -> None:
     version = pre_release.read_version(VERSION_FILE, None)
     semver = parse_semver(version)
     tag = f"{TAG_PREFIX}{version}"
-    title = f"emtrace C/C++ headers v{version}"
+    title = f"C/C++ headers v{version}"
 
     check_license_year(LICENSE_FILE)
     pre_release.check_repository(tag)
