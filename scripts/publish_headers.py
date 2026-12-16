@@ -13,12 +13,17 @@ from `c/build/changelog-v<version>.md`, previews the complete release notes
 interactive confirmation, and stages/verifies the release-mode headers (with
 copyright and Apache 2.0 license headers instead of the local auto-generated
 warning).
+
+The headers are installed by CMake from an isolated source copy. Both header-only
+and CMake-package tar.gz and zip archives are published alongside the individual
+headers. CMake, a build tool, and Python are required; a C/C++ compiler is not.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import re
 import shutil
 import subprocess
@@ -34,7 +39,6 @@ import pre_release
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "c" / "VERSION"
 LICENSE_FILE = ROOT / "LICENSE"
-BUILD_MACRO_SCRIPT = ROOT / "c" / "header-generator" / "build_macro.py"
 CHECKED_IN_C_HEADER = ROOT / "c" / "include" / "c" / "include" / "emtrace" / "emtrace.h"
 CHECKED_IN_CPP_HEADER = (
     ROOT / "c" / "include" / "cxx" / "include" / "emtrace" / "emtrace.hpp"
@@ -54,6 +58,8 @@ class StagedRelease:
 
     tarball: Path
     zipfile: Path
+    cmake_tarball: Path
+    cmake_zipfile: Path
     c_header: Path
     cpp_header: Path
 
@@ -208,17 +214,24 @@ def confirm_release(
     return answer.strip().lower() in {"y", "yes"}
 
 
-def _run_generator(args: list[str]) -> None:
-    """Run `build_macro.py` with *args*, surfacing output on failure."""
-    result = subprocess.run(
-        [sys.executable, str(BUILD_MACRO_SCRIPT), *args],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+def _run_cmake(args: list[str], step: str) -> None:
+    """Keep inherited install settings from redirecting or symlinking artifacts."""
+    env = os.environ.copy()
+    _ = env.pop("DESTDIR", None)
+    _ = env.pop("CMAKE_INSTALL_MODE", None)
+    try:
+        result = subprocess.run(
+            ["cmake", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+    except OSError as exc:
+        raise SystemExit(f"error: could not run CMake for {step}: {exc}") from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
-        raise SystemExit(f"error: header generation failed: {detail}")
+        raise SystemExit(f"error: CMake {step} failed: {detail}")
 
 
 def verify_release_header(
@@ -248,37 +261,87 @@ def verify_release_header(
         )
 
 
-def stage_release_artifacts(work_dir: Path, version: str) -> StagedRelease:
-    """Generate release-mode headers, bundle LICENSE, and create archives in *work_dir*."""
-    archive_name = f"emtrace-c-{version}"
-    stage_dir = work_dir / archive_name
-    include_dir = stage_dir / "include" / "emtrace"
-    include_dir.mkdir(parents=True)
-
-    c_header = include_dir / "emtrace.h"
-    cpp_header = include_dir / "emtrace.hpp"
-
-    _run_generator(["--release", str(c_header)])
-    _run_generator(["--release", "--cpp", str(cpp_header)])
-
-    verify_release_header(c_header, CHECKED_IN_C_HEADER, "EMTRACE_EMTRACE_H")
-    verify_release_header(cpp_header, CHECKED_IN_CPP_HEADER, "EMTRACE_EMTRACE_HPP")
-
-    _ = shutil.copy2(LICENSE_FILE, stage_dir / "LICENSE")
-
-    tarball_path = work_dir / f"{archive_name}.tar.gz"
+def _archive_directory(stage_dir: Path) -> tuple[Path, Path]:
+    """Create tar.gz and zip archives with *stage_dir* as their top-level directory."""
+    archive_name = stage_dir.name
+    tarball_path = stage_dir.parent / f"{archive_name}.tar.gz"
     with tarfile.open(tarball_path, "w:gz") as tar:
         tar.add(stage_dir, arcname=archive_name)
 
-    zip_path = work_dir / f"{archive_name}.zip"
+    zip_path = stage_dir.parent / f"{archive_name}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(stage_dir.rglob("*")):
             if path.is_file():
-                zf.write(path, arcname=path.relative_to(work_dir).as_posix())
+                zf.write(path, arcname=path.relative_to(stage_dir.parent).as_posix())
+    return tarball_path, zip_path
+
+
+def stage_release_artifacts(work_dir: Path, version: str) -> StagedRelease:
+    """Install release headers using CMake and assemble both archive variants."""
+    if pre_release.read_version(VERSION_FILE, None) != version:
+        raise SystemExit(
+            f"error: requested release version {version} does not match {VERSION_FILE}"
+        )
+    work_dir = work_dir.resolve()
+    source = work_dir / "source"
+    source.mkdir()
+    # CMake's build target refreshes generated headers. Work on a copy so a stale
+    # checkout is detected by verification rather than silently modified.
+    _ = shutil.copytree(
+        ROOT / "c",
+        source / "c",
+        ignore=shutil.ignore_patterns("build", "__pycache__"),
+        symlinks=True,
+    )
+    _ = shutil.copy2(LICENSE_FILE, source / "LICENSE")
+
+    build_dir = work_dir / "cmake-build"
+    cmake_stage = work_dir / f"emtrace-c-cmake-{version}"
+    _run_cmake(
+        [
+            "-S",
+            str(source / "c"),
+            "-B",
+            str(build_dir),
+            "-DEMTRACE_ENABLE_EXAMPLES=OFF",
+            "-DEMTRACE_ENABLE_TESTS=OFF",
+            "-DEMTRACE_ENABLE_CXX=ON",
+            f"-DPython3_EXECUTABLE={sys.executable}",
+            f"-DCMAKE_INSTALL_PREFIX={cmake_stage}",
+            "-DCMAKE_INSTALL_INCLUDEDIR=include",
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+        ],
+        "configure",
+    )
+    _run_cmake(["--build", str(build_dir), "--target", "install"], "install")
+
+    installed_include = cmake_stage / "include" / "emtrace"
+    for name in ("emtrace-config.cmake", "emtrace-config-version.cmake"):
+        if not (cmake_stage / "lib" / "cmake" / "emtrace" / name).is_file():
+            raise SystemExit(f"error: CMake install did not produce {name}")
+    verify_release_header(
+        installed_include / "emtrace.h", CHECKED_IN_C_HEADER, "EMTRACE_EMTRACE_H"
+    )
+    verify_release_header(
+        installed_include / "emtrace.hpp", CHECKED_IN_CPP_HEADER, "EMTRACE_EMTRACE_HPP"
+    )
+
+    _ = shutil.copy2(LICENSE_FILE, cmake_stage / "LICENSE")
+    stage_dir = work_dir / f"emtrace-c-{version}"
+    stage_dir.mkdir()
+    _ = shutil.copytree(cmake_stage / "include", stage_dir / "include")
+    _ = shutil.copy2(LICENSE_FILE, stage_dir / "LICENSE")
+    c_header = stage_dir / "include" / "emtrace" / "emtrace.h"
+    cpp_header = stage_dir / "include" / "emtrace" / "emtrace.hpp"
+
+    tarball_path, zip_path = _archive_directory(stage_dir)
+    cmake_tarball_path, cmake_zip_path = _archive_directory(cmake_stage)
 
     return StagedRelease(
         tarball=tarball_path,
         zipfile=zip_path,
+        cmake_tarball=cmake_tarball_path,
+        cmake_zipfile=cmake_zip_path,
         c_header=c_header,
         cpp_header=cpp_header,
     )
@@ -336,6 +399,8 @@ def main(argv: list[str] | None = None) -> None:
             str(notes_path),
             str(staged.tarball),
             str(staged.zipfile),
+            str(staged.cmake_tarball),
+            str(staged.cmake_zipfile),
             str(staged.c_header),
             str(staged.cpp_header),
             *gh_args,

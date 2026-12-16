@@ -1,0 +1,2 @@
+include/c/include/emtrace/emtrace.h
+include/cxx/include/emtrace/emtrace.hpp

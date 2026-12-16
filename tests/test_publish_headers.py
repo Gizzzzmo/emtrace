@@ -18,6 +18,7 @@ import pre_release  # noqa: E402
 import publish_headers  # noqa: E402
 
 CLANG_FORMAT_CONFIG = ROOT / "c" / ".clang-format"
+BUILD_MACRO_SCRIPT = ROOT / "c" / "header-generator" / "build_macro.py"
 
 
 def test_check_license_year(tmp_path: Path) -> None:
@@ -134,7 +135,7 @@ def test_build_macro_release_mode(
     res = subprocess.run(
         [
             sys.executable,
-            str(publish_headers.BUILD_MACRO_SCRIPT),
+            str(BUILD_MACRO_SCRIPT),
             "--release",
             *extra_args,
             str(out),
@@ -168,9 +169,32 @@ def test_build_macro_release_mode(
     assert fmt.returncode == 0, fmt.stderr
 
 
-def test_stage_release_artifacts(tmp_path: Path) -> None:
+def test_stage_release_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Packaging must not need a compiler or inherit a redirected install root.
+    monkeypatch.setenv("CC", "emtrace-nonexistent-c-compiler")
+    monkeypatch.setenv("CXX", "emtrace-nonexistent-cxx-compiler")
+    monkeypatch.setenv("DESTDIR", str(tmp_path / "unexpected-destdir"))
+    monkeypatch.setenv("CMAKE_INSTALL_MODE", "ABS_SYMLINK")
+    originals = [
+        publish_headers.CHECKED_IN_C_HEADER,
+        publish_headers.CHECKED_IN_CPP_HEADER,
+    ]
+    before = [
+        (header.read_bytes(), header.stat().st_mtime_ns, header.stat().st_mode)
+        for header in originals
+    ]
     version = pre_release.read_version(publish_headers.VERSION_FILE, None)
     staged = publish_headers.stage_release_artifacts(tmp_path, version)
+    assert [
+        (header.read_bytes(), header.stat().st_mtime_ns, header.stat().st_mode)
+        for header in originals
+    ] == before
+    assert not (tmp_path / "unexpected-destdir").exists()
+    cache = (tmp_path / "cmake-build/CMakeCache.txt").read_text(encoding="utf-8")
+    assert "CMAKE_C_COMPILER:FILEPATH=" not in cache
+    assert "CMAKE_CXX_COMPILER:FILEPATH=" not in cache
 
     prefix = f"emtrace-c-{version}"
     expected_files = {
@@ -196,6 +220,78 @@ def test_stage_release_artifacts(tmp_path: Path) -> None:
             zf.read(f"{prefix}/include/emtrace/emtrace.hpp")
             == staged.cpp_header.read_bytes()
         )
+
+    cmake_prefix = f"emtrace-c-cmake-{version}"
+    cmake_files = {
+        f"{cmake_prefix}/LICENSE",
+        f"{cmake_prefix}/include/emtrace/emtrace.h",
+        f"{cmake_prefix}/include/emtrace/emtrace.hpp",
+        f"{cmake_prefix}/lib/cmake/emtrace/emtrace-config.cmake",
+        f"{cmake_prefix}/lib/cmake/emtrace/emtrace-config-version.cmake",
+    }
+    expected_content = {
+        "LICENSE": publish_headers.LICENSE_FILE.read_bytes(),
+        "include/emtrace/emtrace.h": staged.c_header.read_bytes(),
+        "include/emtrace/emtrace.hpp": staged.cpp_header.read_bytes(),
+    }
+    with tarfile.open(staged.cmake_tarball, "r:gz") as tar:
+        assert {
+            member.name for member in tar.getmembers() if member.isfile()
+        } == cmake_files
+        for path, content in expected_content.items():
+            member = tar.extractfile(f"{cmake_prefix}/{path}")
+            assert member is not None
+            assert member.read() == content
+
+    extracted = tmp_path / "extracted"
+    with zipfile.ZipFile(staged.cmake_zipfile, "r") as zf:
+        assert set(zf.namelist()) == cmake_files
+        for path, content in expected_content.items():
+            assert zf.read(f"{cmake_prefix}/{path}") == content
+        zf.extractall(extracted)
+
+    # The relocatable package can be found with a version requirement even by a
+    # consumer that has no compiler installed.
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _ = (consumer / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.27)\n"
+        "project(consumer NONE)\n"
+        f"find_package(emtrace {version} EXACT CONFIG REQUIRED)\n"
+        "get_target_property(include_dirs emtrace::emtrace INTERFACE_INCLUDE_DIRECTORIES)\n"
+        "list(GET include_dirs 0 dir)\n"
+        'if(NOT EXISTS "${dir}/emtrace/emtrace.h" OR NOT EXISTS "${dir}/emtrace/emtrace.hpp")\n'
+        '  message(FATAL_ERROR "Missing installed headers in ${dir}")\n'
+        "endif()\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [
+            "cmake",
+            "-S",
+            str(consumer),
+            "-B",
+            str(tmp_path / "consumer-build"),
+            f"-DCMAKE_PREFIX_PATH={extracted / cmake_prefix}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_stage_release_rejects_stale_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = tmp_path / "stale.h"
+    original = publish_headers.CHECKED_IN_C_HEADER.read_text(encoding="utf-8")
+    _ = stale.write_text(original + "// stale\n", encoding="utf-8")
+    monkeypatch.setattr(publish_headers, "CHECKED_IN_C_HEADER", stale)
+    version = pre_release.read_version(publish_headers.VERSION_FILE, None)
+    with pytest.raises(SystemExit, match="body differs from checked-in"):
+        _ = publish_headers.stage_release_artifacts(tmp_path, version)
+    assert stale.read_text(encoding="utf-8") == original + "// stale\n"
 
 
 def _noop_check_repository(_tag: str) -> None:
@@ -245,6 +341,38 @@ def test_main_aborts_before_tagging_when_user_declines(
     captured = capsys.readouterr()
     assert "- Test changelog entry" in captured.out
     assert f"compare/c_v0.4.0...c_v{version}" in captured.out
+
+
+def test_main_does_not_tag_if_cmake_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = pre_release.read_version(publish_headers.VERSION_FILE, None)
+    _ = (tmp_path / f"changelog-v{version}.md").write_text("- Test\n", encoding="utf-8")
+    monkeypatch.setattr(publish_headers, "CHANGELOG_DIR", tmp_path)
+    monkeypatch.setattr(pre_release, "check_repository", _noop_check_repository)
+    monkeypatch.setattr(publish_headers, "find_previous_tag", _prev_tag_0_4_0)
+    monkeypatch.setattr(publish_headers, "get_repo_url", _fake_repo_url)
+
+    def confirm(_prompt: str) -> str:
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+
+    tags: list[str] = []
+
+    def record_tag(tag: str, _message: str) -> None:
+        tags.append(tag)
+
+    monkeypatch.setattr(pre_release, "create_tag", record_tag)
+
+    def fail_cmake(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert cmd[0] == "cmake"
+        return subprocess.CompletedProcess(cmd, 1, "", "configure failed")
+
+    monkeypatch.setattr(subprocess, "run", fail_cmake)
+    with pytest.raises(SystemExit, match="CMake configure failed: configure failed"):
+        publish_headers.main([])
+    assert not tags
 
 
 def test_main_publishes_staged_release_on_confirmation(
@@ -300,12 +428,19 @@ def test_main_publishes_staged_release_on_confirmation(
     publish_headers.main(["--draft"])
 
     expected_tag = f"c_v{version}"
-    assert created_tags == [(expected_tag, f"emtrace C/C++ headers v{version}")]
+    assert created_tags == [(expected_tag, f"C/C++ headers v{version}")]
     assert len(gh_calls) == 1
     gh_cmd = gh_calls[0]
     assert "--generate-notes" not in gh_cmd
     assert "--verify-tag" in gh_cmd
     assert "--draft" in gh_cmd
+    for name in (
+        f"emtrace-c-{version}.tar.gz",
+        f"emtrace-c-{version}.zip",
+        f"emtrace-c-cmake-{version}.tar.gz",
+        f"emtrace-c-cmake-{version}.zip",
+    ):
+        assert any(Path(arg).name == name for arg in gh_cmd)
     assert str(publish_headers.CHECKED_IN_C_HEADER) not in gh_cmd
     assert str(publish_headers.CHECKED_IN_CPP_HEADER) not in gh_cmd
     assert captured_c_header_starts == ["// SPDX-License-Identifier: Apache-2.0\n/"]

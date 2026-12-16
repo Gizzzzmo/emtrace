@@ -1,6 +1,5 @@
 // DO NOT MODIFY DIRECTLY! Header is auto-generated from c/header-generator/c/emtrace_template.h and
 // c/header-generator/c/emtrace_common.h using this python script: c/header-generator/build_macro.py
-// Script arguments were: max_args=64
 #ifndef EMTRACE_EMTRACE_H
 #define EMTRACE_EMTRACE_H
 #ifdef EMTRACE_COMMON
@@ -1306,10 +1305,6 @@ static inline void emtrace_init_stdout_win(void) { _setmode(_fileno(stdout), _O_
 #endif
 
 #endif // EMT_DEFAULT_ATTR
-
-#ifdef _MSC_VER
-#define EMT_MACRO_ARGS_CAP 127
-#endif
 // clang-format off
 #define EMT_NORM_REST(                                                                             \
     a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21,    \

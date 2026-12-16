@@ -91,6 +91,8 @@ eetest *ARGS: (pytest "-rs" "-n" "auto" ARGS "tests/test_emtrace.py")
 
 test_publish_headers *ARGS: (pytest ARGS "tests/test_publish_headers.py")
 
+test_header_generation *ARGS: (pytest ARGS "tests/test_header_generation.py")
+
 # Build and run the cross-language interop demos (rust/examples/interop_*,
 # c/examples/interop_*): the executable owning the entry point always hosts the
 # magic - demo 1: Rust executable + C guest library, demo 2: C executable +
@@ -164,7 +166,7 @@ preproc FILE:
 alias pp := preproc
 
 [parallel]
-test: (cargo "test" "--" "--nocapture") (ctest "--preset" "dbg") (ctest "--preset" "rel") (ctest "--preset" "opt-dbg") eetest test_parser test_publish_headers
+test: (cargo "test" "--" "--nocapture") (ctest "--preset" "dbg") (ctest "--preset" "rel") (ctest "--preset" "opt-dbg") eetest test_parser test_publish_headers test_header_generation
 
 [parallel]
 format: (ruff "format" ".") (cargo "fmt") (clang-format "-i") alejandra mdformat (gersemi "-i")

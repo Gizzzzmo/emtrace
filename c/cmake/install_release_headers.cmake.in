@@ -1,0 +1,31 @@
+set(release_dir "@CMAKE_CURRENT_BINARY_DIR@/release-headers/emtrace")
+set(include_dir "@CMAKE_INSTALL_INCLUDEDIR@")
+if(NOT IS_ABSOLUTE "${include_dir}")
+    set(include_dir "${CMAKE_INSTALL_PREFIX}/${include_dir}")
+endif()
+set(headers "${release_dir}/emtrace.h")
+if(@EMTRACE_ENABLE_CXX@)
+    list(APPEND headers "${release_dir}/emtrace.hpp")
+endif()
+foreach(header IN LISTS headers)
+    get_filename_component(name "${header}" NAME)
+    set(installed "$ENV{DESTDIR}${include_dir}/emtrace/${name}")
+    if(EXISTS "${installed}")
+        # file(INSTALL) checks timestamps, which can match even when the file-set
+        # copy contains the development header instead of the release header.
+        file(SHA256 "${header}" release_hash)
+        file(SHA256 "${installed}" installed_hash)
+        if(NOT release_hash STREQUAL installed_hash)
+            file(REMOVE "${installed}")
+        endif()
+    endif()
+    file(
+        INSTALL
+        DESTINATION "${include_dir}/emtrace"
+        TYPE
+        FILE
+        FILES
+        "${header}"
+        PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+    )
+endforeach()

@@ -1,4 +1,6 @@
-import subprocess
+import os
+import stat
+import tempfile
 import textwrap
 from argparse import ArgumentParser
 from io import TextIOWrapper
@@ -53,40 +55,33 @@ def _format_macro(
     return "\n".join(padded)
 
 
-def _emit_flat_macros(max_args: int) -> str:
-    assert max_args > 0
+def _emit_flat_macros() -> str:
+    # 64 trace arguments require at most 127 macro arguments, MSVC's limit.
+    max_args = 64
     macros: list[str] = []
 
-    if max_args == 1:
-        macros.append("#define EMT_NORM_TAIL(overflow, ...) EMT_OVERFLOW_##overflow")
-    elif max_args == 2:
-        macros.append("#define EMT_NORM_REST(overflow, ...) EMT_OVERFLOW_##overflow")
-        macros.append(
-            "#define EMT_NORM_TAIL(a1, ...) , a1 EMT_NORM_REST(EMT_ARG_##__VA_ARGS__, EMT_END)"
+    rest_params = [*(f"a{i}" for i in range(2, max_args)), "overflow", "..."]
+    rest_items = ["a2", *(f"EMT_ARG_##a{i}" for i in range(3, max_args))]
+    macros.append(
+        _format_macro(
+            "EMT_NORM_REST",
+            rest_params,
+            rest_items,
+            sep=", ",
+            prefix=", ",
+            suffix=" EMT_OVERFLOW_##overflow",
         )
-    else:
-        rest_params = [*(f"a{i}" for i in range(2, max_args)), "overflow", "..."]
-        rest_items = ["a2", *(f"EMT_ARG_##a{i}" for i in range(3, max_args))]
-        macros.append(
-            _format_macro(
-                "EMT_NORM_REST",
-                rest_params,
-                rest_items,
-                sep=", ",
-                prefix=", ",
-                suffix=" EMT_OVERFLOW_##overflow",
-            )
+    )
+    macros.append(
+        _format_macro(
+            "EMT_NORM_TAIL",
+            ["a1", "..."],
+            ["EMT_ARG_##__VA_ARGS__", *(["EMT_END"] * (max_args - 1))],
+            sep=", ",
+            prefix=", a1 EMT_NORM_REST(",
+            suffix=")",
         )
-        macros.append(
-            _format_macro(
-                "EMT_NORM_TAIL",
-                ["a1", "..."],
-                ["EMT_ARG_##__VA_ARGS__", *(["EMT_END"] * (max_args - 1))],
-                sep=", ",
-                prefix=", a1 EMT_NORM_REST(",
-                suffix=")",
-            )
-        )
+    )
 
     params = [f"a{i}" for i in range(max_args)]
     macros.extend(
@@ -138,31 +133,31 @@ def _emit_flat_macros(max_args: int) -> str:
     return "// clang-format off\n" + "\n\n".join(macros) + "\n// clang-format on\n\n"
 
 
-def generate_macros(fp: TextIOWrapper, max_args: int):
-    assert max_args > 0
-    # At `max_args` trace arguments, EMT_NORM_REST receives 2 * max_args - 1 arguments and
-    # EMT_TRACE_F_IMPL receives max_args + 9 arguments.
-    max_invocation_args = max(2 * max_args - 1, max_args + 9)
-    if max_invocation_args > 127:
-        # Cap at 64 under MSVC's 127-argument limit (2 * 64 - 1 = 127, 64 + 9 = 73).
-        capped_args = min(max_args, 64)
-        _ = fp.write(
-            f"#if !defined(EMT_MACRO_ARGS_CAP) || EMT_MACRO_ARGS_CAP >= {max_invocation_args}\n"
-            f"{_emit_flat_macros(max_args)}"
-            "#else\n"
-            f"{_emit_flat_macros(capped_args)}"
-            "#endif\n\n"
-        )
-    else:
-        _ = fp.write(_emit_flat_macros(max_args))
-
-
 C_HEADER_TEMPLATE_PATH = (Path(__file__).parent / "c/emtrace_template.h").resolve()
 COMMON_HEADER_PATH = (Path(__file__).parent / "c/emtrace_common.h").resolve()
 CPP_HEADER_PATH = (Path(__file__).parent / "cxx/emtrace_header.hpp").resolve()
 ROOT = Path(__file__).parent.parent.parent.resolve()
 LICENSE_PATH = ROOT / "LICENSE"
-CLANG_FORMAT_PATH = (Path(__file__).parent.parent / ".clang-format").resolve()
+
+
+def write_warning(output: TextIOWrapper, source: Path) -> None:
+    paths = (source, COMMON_HEADER_PATH, Path(__file__).resolve())
+    template, common, script = (path.relative_to(ROOT).as_posix() for path in paths)
+    warning = (
+        f"DO NOT MODIFY DIRECTLY! Header is auto-generated from {template} and {common} "
+        f"using this python script: {script}"
+    )
+    _ = output.write(
+        textwrap.fill(
+            warning,
+            width=100,
+            initial_indent="// ",
+            subsequent_indent="// ",
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        + "\n"
+    )
 
 
 def load_license_header(license_path: Path = LICENSE_PATH) -> str:
@@ -197,17 +192,18 @@ def write_common(
 ) -> None:
     major, minor, patch = version
     _ = output.write("#ifdef EMTRACE_COMMON\n")
-    _ = output.write(
-        f"#if (defined(EMTRACE_VERSION_MAJOR) && EMTRACE_VERSION_MAJOR != {major})"
+    major_check = (
+        f"#if (defined(EMTRACE_VERSION_MAJOR) && EMTRACE_VERSION_MAJOR != {major}) ||"
+    )
+    minor_check = (
+        f"    (defined(EMTRACE_VERSION_MINOR) && EMTRACE_VERSION_MINOR != {minor}) ||"
     )
     _ = output.write(
-        f" || (defined(EMTRACE_VERSION_MINOR) && EMTRACE_VERSION_MINOR != {minor})"
-    )
-    _ = output.write(
-        f" || (defined(EMTRACE_VERSION_PATCH) && EMTRACE_VERSION_PATCH != {patch})\n"
-    )
-    _ = output.write(
-        '#error "version mismatch between this header and another previously included one (probably C++ variant emtrace.hpp)"\n'
+        f"{major_check:<99}\\\n"
+        f"{minor_check:<99}\\\n"
+        f"    (defined(EMTRACE_VERSION_PATCH) && EMTRACE_VERSION_PATCH != {patch})\n"
+        f"{'#error':<99}\\\n"
+        '    "version mismatch between this header and another previously included one (probably C++ variant emtrace.hpp)"\n'
     )
     _ = output.write("#endif\n")
     _ = output.write("#else // EMTRACE_COMMON\n")
@@ -233,12 +229,7 @@ def write_cpp_header(
         if release:
             _ = output.write(load_license_header())
         else:
-            relative_header_path = CPP_HEADER_PATH.relative_to(ROOT).as_posix()
-            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT).as_posix()
-            relative_script_path = Path(__file__).resolve().relative_to(ROOT).as_posix()
-            _ = output.write(
-                f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_header_path} and {relative_common_path} using this python script: {relative_script_path}\n"
-            )
+            write_warning(output, CPP_HEADER_PATH)
         header_guard = "EMTRACE_EMTRACE_HPP"
         _ = output.write(f"#ifndef {header_guard}\n")
         _ = output.write(f"#define {header_guard}\n")
@@ -257,19 +248,13 @@ def write_cpp_header(
 def write_c_header(
     output_path: Path,
     version: tuple[int, int, int],
-    max_args: int,
     release: bool = False,
 ) -> None:
     with open(output_path, "w") as output:
         if release:
             _ = output.write(load_license_header())
         else:
-            relative_template_path = C_HEADER_TEMPLATE_PATH.relative_to(ROOT).as_posix()
-            relative_common_path = COMMON_HEADER_PATH.relative_to(ROOT).as_posix()
-            relative_script_path = Path(__file__).resolve().relative_to(ROOT).as_posix()
-            _ = output.write(
-                f"// DO NOT MODIFY DIRECTLY! Header is auto-generated from {relative_template_path} and {relative_common_path} using this python script: {relative_script_path}\n// Script arguments were: max_args={max_args}\n"
-            )
+            write_warning(output, C_HEADER_TEMPLATE_PATH)
         _ = output.write("#ifndef EMTRACE_EMTRACE_H\n")
         _ = output.write("#define EMTRACE_EMTRACE_H\n")
 
@@ -280,12 +265,44 @@ def write_c_header(
         with open(C_HEADER_TEMPLATE_PATH) as template:
             first_line = template.readline()
             assert first_line == '#include "emtrace_common.h"\n'
-            _ = output.write(template.read())
+            _ = output.write(template.read().lstrip("\n"))
 
-        generate_macros(output, max_args)
+        _ = output.write(_emit_flat_macros())
 
         _ = output.write(f"// NOLINTEND({nolint_errors})\n\n")
-        _ = output.write("\n#endif // EMTRACE_EMTRACE_H\n")
+        _ = output.write("#endif // EMTRACE_EMTRACE_H\n")
+
+
+def generate_header(
+    output_path: Path, version: tuple[int, int, int], cpp: bool, release: bool
+) -> None:
+    """Replace changed headers atomically and protect even unchanged outputs."""
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.", dir=output_path.parent
+    )
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        if cpp:
+            write_cpp_header(temp_path, version, release=release)
+        else:
+            write_c_header(temp_path, version, release=release)
+        if (
+            not output_path.exists()
+            or output_path.read_bytes() != temp_path.read_bytes()
+        ):
+            # Windows cannot replace a read-only destination. Restore protection on failure.
+            if os.name == "nt" and output_path.exists():
+                output_path.chmod(stat.S_IREAD | stat.S_IWRITE)
+            try:
+                os.replace(temp_path, output_path)
+            except OSError:
+                if output_path.exists():
+                    output_path.chmod(0o444)
+                raise
+        output_path.chmod(0o444)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -296,7 +313,6 @@ if __name__ == "__main__":
         default=None,
     )
     _ = parser.add_argument("--cpp", action="store_true")
-    _ = parser.add_argument("--c-max-args", nargs="?", default=64, type=int)
     _ = parser.add_argument(
         "--release",
         action="store_true",
@@ -322,15 +338,6 @@ if __name__ == "__main__":
     assert len(version_parts) == 3
     version = int(version_parts[0]), int(version_parts[1]), int(version_parts[2])
 
-    max_args: int = args.c_max_args
     release: bool = args.release
     print(output_path)
-    if args.cpp:
-        write_cpp_header(output_path, version, release=release)
-    else:
-        write_c_header(output_path, version, max_args, release=release)
-
-    _ = subprocess.run(
-        ["clang-format", f"--style=file:{CLANG_FORMAT_PATH}", "-i", str(output_path)],
-        check=True,
-    )
+    generate_header(output_path, version, args.cpp, release)

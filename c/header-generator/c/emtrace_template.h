@@ -935,7 +935,3 @@ static inline void emtrace_init_stdout_win(void) { _setmode(_fileno(stdout), _O_
 #endif
 
 #endif // EMT_DEFAULT_ATTR
-
-#ifdef _MSC_VER
-#define EMT_MACRO_ARGS_CAP 127
-#endif
