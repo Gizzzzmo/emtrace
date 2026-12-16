@@ -42,7 +42,7 @@ auto main() -> int {
     MTRACELN(
         "vector with C style formatting: %d", 3, emt::opt_c_style_fmt, emt::opt_sink(vector_sink)
     );
-    MTRACELN("no formatting here: {}", emt::opt_no_fmt, emt::opt_sink(vector_sink));
+    MTRACELN("no formatting here: {}", emt::opt_raw_fmt, emt::opt_sink(vector_sink));
     MTRACELN("aligned vector: {}", 4, emt::opt_align<4096>, emt::opt_sink(vector_sink));
 
     MTRACELN("stringstream: {}", 5, emt::opt_sink(stream_sink));

@@ -27,7 +27,8 @@ int main(void) {
 #ifdef _WIN32
     emtrace_init_stdout_win();
 #endif
-    // 1. EMT_NO_FORMAT trace works independently of the Python-formatted packet header.
+    // 1. The formatting of any specific log invocation works independently of the Python-formatted
+    // packet header.
     EMTRACELN("literal {not a placeholder}");
 
     // 2. Indexed placeholders {0}/{1} still index the trace's own arguments.

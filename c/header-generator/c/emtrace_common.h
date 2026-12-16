@@ -308,9 +308,10 @@ enum : emt_size_t {
 
     // In the TRCE record format info, signals what formatter to use.
     EMT_PY_FORMAT = 0,      ///< Use python's str.format function for formatting.
-    EMT_NO_FORMAT = 1,      ///< Do not use any formatter; print the string as-is. All additional
+    EMT_RAW_FORMAT = 1,     ///< Do not use any formatter; print the string as-is. All additional
                             ///< arguments are discarded.
     EMT_C_STYLE_FORMAT = 2, ///< Use python's C-style formatter
+    EMT_NO_FORMAT = 3,      ///< Print nothing
 
     // In the MGIC record, signals what encoding is used (if any).
     // This is just a signal for the parser to know how to decode the bytestream.
@@ -332,9 +333,11 @@ enum : emt_size_t {
 /// Use python's str.format function for formatting.
 #define EMT_PY_FORMAT ((emt_size_t) 0)
 /// Do not use any formatter; print the string as-is. All additional arguments are discarded.
-#define EMT_NO_FORMAT ((emt_size_t) 1)
+#define EMT_RAW_FORMAT ((emt_size_t) 1)
 /// Use python's C-style formatter
 #define EMT_C_STYLE_FORMAT ((emt_size_t) 2)
+/// Do not use any formatter; print the string as-is. All additional arguments are discarded.
+#define EMT_NO_FORMAT ((emt_size_t) 3)
 
 /// Send raw bytestream without any formatting.
 #define EMT_ENCODING_NONE ((emt_size_t) 0)

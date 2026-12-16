@@ -3,7 +3,7 @@
 // They are placed after the format arguments, in any order:
 //   emt::opt_sink(sink)   send this record to the given sink instead of the global one
 //   emt::opt_c_style_fmt  use printf style format specifiers (also: emt::opt_py_fmt, which is the
-//                         default, and emt::opt_no_fmt, which prints the string as it is)
+//                         default, and emt::opt_raw_fmt, which prints the string as it is)
 //   emt::opt_align<N>     align the record in the binary to N bytes (a power of two)
 //
 // Run it with `emtrace run ./demo_custom_sink_cpp`.
@@ -38,7 +38,7 @@ auto main() -> int {
     );
 
     // The default formatter would complain about the unmatched braces, so print the string as is.
-    MTRACELN("Curly braces {} are printed as they are.", emt::opt_no_fmt, emt::opt_sink(buffer));
+    MTRACELN("Curly braces {} are printed as they are.", emt::opt_raw_fmt, emt::opt_sink(buffer));
 
     // The records are aligned to 256 bytes by default. This can be increased for a single call.
     MTRACELN("This record is aligned to 4096 bytes.", emt::opt_align<4096>, emt::opt_sink(buffer));

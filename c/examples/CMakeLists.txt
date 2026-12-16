@@ -119,6 +119,7 @@ if(EMTRACE_ENABLE_TESTS)
             test_doubles
             test_mixed
             test_edge_cases
+            test_no_fmt
             test_large_numbers
             test_arr
             test_ranges

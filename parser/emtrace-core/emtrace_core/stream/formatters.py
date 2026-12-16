@@ -69,8 +69,13 @@ def raw_formatter(fmt: str, args: list[Any]) -> str:
     return fmt
 
 
+def no_formatter(_fmt: str, _args: list[Any]):
+    return ""
+
+
 FORMATTERS: dict[int, Formatter] = {
     0: py_formatter,
     1: raw_formatter,
     2: c_formatter,
+    3: no_formatter,
 }

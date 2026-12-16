@@ -156,7 +156,7 @@ CXX_TEST(formatter_options_do_not_change_the_data) {
 
 CXX_TEST(no_format_option_allows_braces_in_the_string) {
     RecordingSink sink;
-    MTRACE("{} {{ }}", emt::opt_no_fmt, emt::opt_sink(sink));
+    MTRACE("{} {{ }}", emt::opt_raw_fmt, emt::opt_sink(sink));
 
     CXX_CHECK_EQ(sink.bytes.size(), ptr_width);
 }

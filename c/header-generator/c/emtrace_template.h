@@ -301,11 +301,12 @@ static inline void emt_serialize_varint(
  * @param formatter           Formatter id: Specifies the formatter used, i.e. how the parser that
  *                            decodes the emitted trace should combine the format string and format
  *                            arguments to obtain the formatted string. Available formatters are
- *                              - EMT_NO_FORMAT (ignores format arguments, formatted string ==
+ *                              - EMT_RAW_FORMAT (ignores format arguments, formatted string ==
  *                              format string)
  *                              - EMT_PY_FORMAT (uses python's `string.format` function)
  *                              - EMT_C_STYLE_FORMAT (uses python's C-style
  *                              `<format-string> % <format-arguments>` syntax)
+ *                              - EMT_NO_FORMAT (entire message is discarded)
  *
  * @param out_fn              A function or function-like macro through which the serialized trace
  *                            is streamed. Signature should be the same as e.g.
@@ -842,7 +843,7 @@ static inline void emt_serialize_varint(
     )
 #define EMTRACE(str)                                                                               \
     EMT_TRACE(                                                                                     \
-        EMT_DEFAULT_ATTR, EMT_NO_FORMAT, emt_default_out, emt_default_serialize_pointer,           \
+        EMT_DEFAULT_ATTR, EMT_RAW_FORMAT, emt_default_out, emt_default_serialize_pointer,          \
         emt_default_begin, emt_default_finish, NULL, "", str                                       \
     )
 
@@ -853,7 +854,7 @@ static inline void emt_serialize_varint(
     )
 #define EMTRACELN(str)                                                                             \
     EMT_TRACE(                                                                                     \
-        EMT_DEFAULT_ATTR, EMT_NO_FORMAT, emt_default_out, emt_default_serialize_pointer,           \
+        EMT_DEFAULT_ATTR, EMT_RAW_FORMAT, emt_default_out, emt_default_serialize_pointer,          \
         emt_default_begin, emt_default_finish, NULL, "", str "\n"                                  \
     )
 
@@ -875,7 +876,7 @@ static inline void emt_serialize_varint(
 #define EMTRACE_MAGIC_HEADER(str)                                                                  \
     EMT_FILE_HEADER(                                                                               \
         EMT_DEFAULT_ATTR, EMT_DEFAULT_META_SEC_ATTR, EMT_DEFAULT_PTR_WIDTH,                        \
-        EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING, stdout, EMT_NO_FORMAT, str          \
+        EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING, stdout, EMT_RAW_FORMAT, str         \
     )
 #endif
 #endif
@@ -898,7 +899,7 @@ static inline void emt_serialize_varint(
 #define EMTRACE_MAGIC_COBS_HEADER(str)                                                             \
     EMT_FILE_COBS_HEADER(                                                                          \
         EMT_DEFAULT_ATTR, EMT_DEFAULT_META_SEC_ATTR, EMT_DEFAULT_PTR_WIDTH,                        \
-        EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING, stdout, EMT_NO_FORMAT, str          \
+        EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING, stdout, EMT_RAW_FORMAT, str         \
     )
 #endif
 #endif
@@ -923,7 +924,7 @@ static inline void emt_serialize_varint(
 #define EMTRACE_MAGIC_COBS_PASSTHROUGH_HEADER(str)                                                 \
     EMT_FILE_COBS_PASSTHROUGH_HEADER(                                                              \
         EMT_DEFAULT_ATTR, EMT_DEFAULT_META_SEC_ATTR, EMT_DEFAULT_PTR_WIDTH,                        \
-        EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING, stdout, EMT_NO_FORMAT, str          \
+        EMT_DEFAULT_ALIGNMENT_POWER, EMT_DEFAULT_PTR_ENCODING, stdout, EMT_RAW_FORMAT, str         \
     )
 #endif
 #endif

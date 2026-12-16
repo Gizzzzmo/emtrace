@@ -149,10 +149,13 @@ pub const EMT_FLAG_LENGTH_PREFIXED: usize = 2;
 
 /// In the TRCE record layout, the formatter to use: python string.format
 pub const EMT_PY_FORMAT: usize = 0;
-/// In the TRCE record layout, the formatter to use: no formatting
-pub const EMT_NO_FORMAT: usize = 1;
+/// In the TRCE record layout, the formatter to use: raw formatting, format arguments are ignored
+pub const EMT_RAW_FORMAT: usize = 1;
 /// In the TRCE record layout, the formatter to use: C-style printf formatting
 pub const EMT_C_STYLE_FORMAT: usize = 2;
+/// In the TRCE record layout, the formatter to use: no formatting, format string and arguments are
+/// discarded
+pub const EMT_NO_FORMAT: usize = 3;
 
 /// In the MGIC record, the encoding id: raw binary stream
 pub const EMT_ENCODING_NONE: u8 = 0;
@@ -173,9 +176,11 @@ pub const TRACE_RUNTIME_FORMAT_VERSION: (u8, u8) = (2, 0);
 /// In the TRCE record layout, the formatter to use: python string.format
 pub const PY_FORMAT: usize = EMT_PY_FORMAT;
 /// In the TRCE record layout, the formatter to use: no formatting
-pub const NO_FORMAT: usize = EMT_NO_FORMAT;
+pub const RAW_FORMAT: usize = EMT_RAW_FORMAT;
 /// In the TRCE record layout, the formatter to use: C-style printf formatting
 pub const C_STYLE_FORMAT: usize = EMT_C_STYLE_FORMAT;
+/// In the TRCE record layout, the formatter to use: no formatting
+pub const NO_FORMAT: usize = EMT_NO_FORMAT;
 
 /// In the MGIC record, the encoding id: raw binary stream
 pub const RAW_ENCODING: u8 = EMT_ENCODING_NONE;
@@ -1999,9 +2004,10 @@ macro_rules! sink {
 ///   trace with the correct format string and type information embedded in the compiled executable.
 ///
 /// - **`.formatter = <expr>`**: Specifies how the format string should be interpreted by the consumer
-///   of the trace data. It can be one of `EMT_PY_FORMAT`, `EMT_C_STYLE_FORMAT`, or `EMT_NO_FORMAT`.
+///   of the trace data. It can be one of `EMT_PY_FORMAT`, `EMT_RAW_FORMAT`, `EMT_C_STYLE_FORMAT`, or
+///   `EMT_NO_FORMAT`.
 ///   By default it is `EMT_PY_FORMAT` when at least one value is provided after the format string,
-///   and `EMT_NO_FORMAT` otherwise.
+///   and `EMT_RAW_FORMAT` otherwise.
 ///
 /// - **`.error_handler = <closure>`**: Provides a closure to handle potential errors during tracing.
 ///   The closure receives a `Result<(), Sink::OutError>`. If not provided, the `Result`
@@ -2100,7 +2106,7 @@ macro_rules! trace_impl {
                     )?
                     let file_pos = $crate::record::write_str(&mut bytes, &mut dp, file!());
                     let formatter: usize =
-                        if HAS_ARGS { $crate::EMT_PY_FORMAT } else { $crate::EMT_NO_FORMAT };
+                        if HAS_ARGS { $crate::EMT_PY_FORMAT } else { $crate::EMT_RAW_FORMAT };
                     $(
                         let formatter = $formatter;
                     )?

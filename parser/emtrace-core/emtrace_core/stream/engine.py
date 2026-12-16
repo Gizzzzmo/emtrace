@@ -863,7 +863,11 @@ def process_stream(
 
         formatted = _format_record(record, decoded.values, issues)
 
-        if formatted is not None and header_formatted is not None:
+        if (
+            formatted is not None
+            and header_formatted is not None
+            and record.formatter != 3
+        ):
             header_placeholders = (
                 output.should_emit_header()
                 and decoded_header is not None

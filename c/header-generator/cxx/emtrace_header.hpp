@@ -193,6 +193,7 @@ using GetTrace = GetTraceImpl<T>::Type;
 } // namespace internal
 
 static constexpr emt_size_t py_fmt = EMT_PY_FORMAT;
+static constexpr emt_size_t raw_fmt = EMT_RAW_FORMAT;
 static constexpr emt_size_t c_style_fmt = EMT_C_STYLE_FORMAT;
 static constexpr emt_size_t no_fmt = EMT_NO_FORMAT;
 
@@ -854,7 +855,7 @@ static_assert(get_throw<int, int, OptThrow<false>, int, OptThrow<true>, int>());
 
 template <typename... Args>
 constexpr auto get_formatter() -> emt_size_t {
-    emt_size_t value = get_num_non_opt_args<Args...>() == 0 ? EMT_NO_FORMAT : EMT_PY_FORMAT;
+    emt_size_t value = get_num_non_opt_args<Args...>() == 0 ? EMT_RAW_FORMAT : EMT_PY_FORMAT;
 
     for_types<Args...>([&]<typename T>() -> void {
         if constexpr (IsOptFormatter<T>) {
@@ -864,9 +865,9 @@ constexpr auto get_formatter() -> emt_size_t {
     return value;
 }
 
-static_assert(EMT_NO_FORMAT == get_formatter<>());
-static_assert(EMT_NO_FORMAT == get_formatter<OptThrow<true>>());
-static_assert(EMT_NO_FORMAT == get_formatter<OptSink<int&>>());
+static_assert(EMT_RAW_FORMAT == get_formatter<>());
+static_assert(EMT_RAW_FORMAT == get_formatter<OptThrow<true>>());
+static_assert(EMT_RAW_FORMAT == get_formatter<OptSink<int&>>());
 static_assert(EMT_PY_FORMAT == get_formatter<int>());
 static_assert(EMT_PY_FORMAT == get_formatter<int, int, int>());
 static_assert(EMT_PY_FORMAT == get_formatter<OptFormatter<EMT_PY_FORMAT>>());
@@ -1822,12 +1823,13 @@ constexpr auto format_string_ok(emt_size_t formatter_id) -> bool {
     emt_size_t n_non_opt_args = get_num_non_opt_args<Args...>();
 
     switch (formatter_id) {
-    case EMT_NO_FORMAT:
+    case EMT_RAW_FORMAT:
         return n_non_opt_args == 0;
     case EMT_PY_FORMAT:
         return PyFormatValidator<fmt>::validate(n_non_opt_args);
     case EMT_C_STYLE_FORMAT:
         return validate_c_style_format<fmt>(n_non_opt_args);
+    case EMT_NO_FORMAT:
     default:
         return true;
     }
@@ -2216,14 +2218,17 @@ static constexpr internal::OptThrow<false> opt_no_throw = internal::OptThrow<fal
 template <emt_size_t formatter>
 static constexpr internal::OptFormatter<formatter> opt_fmt = internal::OptFormatter<formatter>{};
 
-static constexpr internal::OptFormatter<emt::no_fmt> opt_no_fmt =
-    internal::OptFormatter<emt::no_fmt>{};
-
 static constexpr internal::OptFormatter<emt::py_fmt> opt_py_fmt =
     internal::OptFormatter<emt::py_fmt>{};
 
+static constexpr internal::OptFormatter<emt::raw_fmt> opt_raw_fmt =
+    internal::OptFormatter<emt::raw_fmt>{};
+
 static constexpr internal::OptFormatter<emt::c_style_fmt> opt_c_style_fmt =
     internal::OptFormatter<emt::c_style_fmt>{};
+
+static constexpr internal::OptFormatter<emt::no_fmt> opt_no_fmt =
+    internal::OptFormatter<emt::no_fmt>{};
 
 template <emt_size_t alignment>
     requires((alignment & (alignment - 1)) == 0)

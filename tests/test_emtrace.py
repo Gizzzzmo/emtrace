@@ -103,6 +103,8 @@ CPP_TEST_EXECUTABLES = [
     "examples/test_alignment_cobs_cpp",
     "examples/test_structs_cpp",
     "examples/test_structs_cobs_cpp",
+    "examples/test_no_fmt_cpp",
+    "examples/test_no_fmt_cobs_cpp",
     "examples/test_packet_header_cpp",
     "examples/test_packet_header_cobs_cpp",
     "examples/test_custom_sink_cpp",
